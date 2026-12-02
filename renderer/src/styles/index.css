@@ -8585,6 +8585,109 @@ html[data-theme="light"] .arc-settings-ai-model-card__actions .btn-group-ds .btn
   overflow: hidden;
 }
 
+.arc-support-modal.arc-modal {
+  width: 500px;
+  max-height: calc(100vh - var(--s-4) * 2);
+  overflow: hidden;
+}
+
+.arc-support-modal__body.arc-modal__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0;
+}
+
+.arc-support-modal__content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  padding: var(--s-3);
+}
+
+.arc-support-modal__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  min-width: 0;
+}
+
+.arc-support-modal__section p {
+  margin: 0;
+}
+
+.arc-support-modal__consent:focus-within {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.arc-support-modal__section .arc-settings-check-row {
+  align-items: flex-start;
+}
+
+.arc-support-modal__section .arc-settings-check-row__label {
+  font-size: var(--typo-p-s-size);
+  line-height: var(--typo-p-s-line);
+  font-weight: var(--typo-p-s-weight);
+}
+
+.arc-support-modal__fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.arc-support-modal__description {
+  min-height: 64px;
+}
+
+.arc-support-modal__notice {
+  flex-shrink: 0;
+  padding: var(--s-3);
+  border-top: 1px solid var(--panel-border, var(--surface-border-raised));
+}
+
+.arc-support-modal__link {
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.arc-support-modal .uploader-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.arc-support-modal__files {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.arc-support-modal__file {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+}
+
+.arc-support-modal__filename {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.arc-support-modal__filesize {
+  flex-shrink: 0;
+}
+
+.arc-support-modal__field-error {
+  color: var(--red-550);
+}
+
 .arc-duplicates-import-modal__title-row {
   display: flex;
   align-items: center;

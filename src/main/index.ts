@@ -2,6 +2,7 @@ import { app, BrowserWindow, Menu, nativeTheme } from 'electron';
 import path from 'path';
 
 import { configureAppProfile } from './appProfile';
+import { recordDiagnosticEvent } from './feedback/diagnosticJournal';
 import {
   bindDeepLinkSingleInstance,
   consumePendingDeepLink,
@@ -14,14 +15,17 @@ configureAppProfile();
 
 function installMainProcessErrorHandlers(): void {
   process.on('uncaughtException', (err) => {
+    recordDiagnosticEvent(app.getPath('userData'), 'app_unhandled_exception', 'error');
     console.error('[ARC] uncaughtException', err);
   });
   process.on('unhandledRejection', (reason) => {
+    recordDiagnosticEvent(app.getPath('userData'), 'app_unhandled_rejection', 'error');
     console.error('[ARC] unhandledRejection', reason);
   });
 }
 
 installMainProcessErrorHandlers();
+recordDiagnosticEvent(app.getPath('userData'), 'app_started', 'info');
 
 const mcpStdioMode = isMcpStdioArgv();
 if (mcpStdioMode) {
@@ -50,7 +54,11 @@ import { isSilentStartupAppMenuCommand, parseAppMenuCommandFromArgv } from './ap
 import { bindFileDropGuards } from './fileDropGuards';
 import { bindRendererShortcuts } from './rendererShortcuts';
 import { applyStoredLaunchAtLogin, readAppPreferences, readAppPreferencesSync, registerAppPreferencesIpc, shouldStartHiddenInTray } from './appPreferences';
-import { syncPendingHiddenAutostartMarker } from './launchAtLogin';
+import { refreshAutoHiddenSignalHeartbeat, syncPendingHiddenAutostartMarker } from './launchAtLogin';
+import {
+  isAutostartDiagnosticsEnabled,
+  logAutostartDecision
+} from './autostartDebugLog';
 import { registerAutoImportIpc, restartAutoImportWatcher } from './autoImportWatcher';
 import { applyStoredScreenshotShortcut, unregisterScreenshotShortcuts } from './screenshotShortcut';
 import { applyStoredFeedbackShortcut, registerFeedbackIpc, unregisterFeedbackShortcut } from './feedbackShortcut';
@@ -137,6 +145,7 @@ function createWindow(onboardingMode = false): BrowserWindow {
   });
 
   win.once('ready-to-show', () => {
+    recordDiagnosticEvent(app.getPath('userData'), 'app_ready', 'info');
     markMainWindowReadyToShow(win, onboardingMode);
   });
 
@@ -189,12 +198,14 @@ app.whenReady().then(async () => {
     await startImportApiServer();
   } catch (err) {
     console.error('[ARC Import API] failed to start:', err);
+    recordDiagnosticEvent(app.getPath('userData'), 'startup_import_api_failed', 'error');
   }
 
   try {
     await startMcpServer();
   } catch (err) {
     console.error('[ARC MCP] failed to start:', err);
+    recordDiagnosticEvent(app.getPath('userData'), 'startup_mcp_failed', 'error');
   }
 
   clearSessionWindowSize();
@@ -208,9 +219,27 @@ app.whenReady().then(async () => {
     isSilentStartupAppMenuCommand(startupMenuCommand);
   await applyStoredLaunchAtLogin();
 
+  logAutostartDecision('startup', {
+    diagnosticsEnabled: isAutostartDiagnosticsEnabled(),
+    platform: process.platform,
+    argv: process.argv,
+    prefs: {
+      launchAtLogin: prefsEarly.launchAtLogin,
+      launchAtLoginHidden: prefsEarly.launchAtLoginHidden,
+      onboardingSetupCompleted: prefsEarly.onboardingSetupCompleted
+    },
+    loginItemSettings: app.getLoginItemSettings(),
+    startHiddenInTray,
+    startupMenuCommand
+  });
+
   if (startHiddenInTray) {
     setStartHiddenInTray(true);
     await prepareStartupWithoutSplash();
+    // Продлеваем запись причины, пока живёт тихо запущенный процесс: это отличает
+    // автозапуск от ручного старта в той же сессии Windows.
+    refreshAutoHiddenSignalHeartbeat();
+    setInterval(refreshAutoHiddenSignalHeartbeat, 5 * 60 * 1000).unref?.();
   } else {
     await runLoadingSplashAtStartup();
   }
@@ -237,6 +266,7 @@ app.whenReady().then(async () => {
       setLoadingSplashMilestone(25, 'Подготовка базы данных…');
     } catch (err) {
       console.error('[ARC] ensureLibraryReady at startup:', err);
+      recordDiagnosticEvent(app.getPath('userData'), 'startup_library_failed', 'error');
     }
   }
   await startArcMediaServer(libraryRootEarly);

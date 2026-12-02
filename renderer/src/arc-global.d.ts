@@ -435,6 +435,9 @@ declare global {
         | { ok: false; error: string; code?: string }
       >;
       getBugReportFormUrl?: () => Promise<string | null>;
+      getSupportDiagnostics: () => Promise<{ v: 1; events: { code: string; level: string; at: number }[] }>;
+      submitSupportRequest: (payload: unknown) => Promise<{ ok: boolean; error?: string }>;
+      onSupportOpen: (callback: () => void) => () => void;
       screenshotPickerConfirm?: (region: {
         x: number;
         y: number;

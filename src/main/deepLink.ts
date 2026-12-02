@@ -3,7 +3,13 @@ import path from 'path';
 
 import { parseAppMenuCommandFromArgv } from './appMenuCommandParse';
 import { runAppMenuCommand } from './appMenuCommands';
+import {
+  detectWindowsHiddenAutostartSignal,
+  recordAutoHiddenSignal,
+  wasAutoHiddenSignalRecordedForCurrentBoot
+} from './launchAtLogin';
 import { showMainWindowFromUserAction } from './windowChrome';
+import { readAppPreferencesSync } from './appPreferences';
 
 export const ARC_PROTOCOL = 'arc';
 export const ARC_LAUNCH_HOST = 'launch';
@@ -52,6 +58,15 @@ export function registerArcProtocolClient(): void {
   app.setAsDefaultProtocolClient(ARC_PROTOCOL);
 }
 
+/** Дополнительные аргументы автозапуска, полученные вторым экземпляром. */
+export function isHiddenAutostartCommandLine(
+  commandLine: readonly string[],
+  wasAutoHiddenProbe: () => boolean
+): boolean {
+  if (detectWindowsHiddenAutostartSignal({ argv: commandLine, wasOpenedAtLogin: false })) return true;
+  return wasAutoHiddenProbe();
+}
+
 /** Один экземпляр приложения; второй экземпляр передаёт deep link первому. */
 export function bindDeepLinkSingleInstance(): boolean {
   const gotLock = app.requestSingleInstanceLock();
@@ -61,6 +76,20 @@ export function bindDeepLinkSingleInstance(): boolean {
   }
 
   app.on('second-instance', (_event, commandLine) => {
+    const prefs = readAppPreferencesSync();
+
+    // Тихий автозапуск не должен разворачивать уже работающее окно.
+    if (prefs.launchAtLogin && prefs.launchAtLoginHidden) {
+      const signal = detectWindowsHiddenAutostartSignal({ argv: commandLine, wasOpenedAtLogin: false });
+      if (signal) {
+        recordAutoHiddenSignal(`second-instance:${signal}`);
+        return;
+      }
+      if (wasAutoHiddenSignalRecordedForCurrentBoot()) {
+        return;
+      }
+    }
+
     const menuCommand = parseAppMenuCommandFromArgv(commandLine);
     if (menuCommand) {
       void runAppMenuCommand(menuCommand);

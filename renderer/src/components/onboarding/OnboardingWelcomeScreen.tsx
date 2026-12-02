@@ -35,9 +35,9 @@ export default function OnboardingWelcomeScreen({ animating, onContinue, onAnima
           </p>
         </div>
         <p className="text-s arc-onboarding-legal">
-          Используя ARC, вы соглашаетесь с{' '}
-          <span className="arc-onboarding-legal__link">Лицензионным соглашением</span> и{' '}
-          <span className="arc-onboarding-legal__link">Политикой конфиденциальности</span>
+          Документы ARC: {' '}
+          <a className="arc-onboarding-legal__link" href="https://arcapp.ru/license/" onClick={(event) => { event.preventDefault(); void window.arc?.openExternalUrl('https://arcapp.ru/license/'); }}>лицензионное соглашение и лицензии компонентов</a> и{' '}
+          <a className="arc-onboarding-legal__link" href="https://arcapp.ru/privacy/" onClick={(event) => { event.preventDefault(); void window.arc?.openExternalUrl('https://arcapp.ru/privacy/'); }}>политика обработки персональных данных</a>
         </p>
         <button type="button" className="btn btn-brand btn-ds" onClick={onContinue} disabled={animating}>
           <span className="btn-ds__value">Преимущества ARC</span>

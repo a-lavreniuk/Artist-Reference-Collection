@@ -6,9 +6,11 @@ import path from 'path';
 
 import { getReleaseNotesForVersion, listReleaseNotes } from './releaseNotes';
 import { arcGitlabReleaseFeedOptions } from './updateFeedGitlab';
+import { recordDiagnosticEvent } from './feedback/diagnosticJournal';
 
 const DISMISSED_FILENAME = 'update-dismissed-version.json';
 const LAST_SEEN_FILENAME = 'last-seen-release-version.json';
+const ARC_SITE_RELEASE_FEED = 'https://arcapp.ru/releases/';
 
 type DismissedPayload = { version: string };
 type LastSeenPayload = { version: string };
@@ -75,6 +77,8 @@ function switchToGitlabFeed(): void {
 }
 
 async function checkForUpdatesWithFallback(): Promise<Awaited<ReturnType<typeof autoUpdater.checkForUpdates>>> {
+  // Windows updates must follow the version explicitly published on the site.
+  if (process.platform === 'win32') return autoUpdater.checkForUpdates();
   try {
     return await autoUpdater.checkForUpdates();
   } catch (err) {
@@ -126,6 +130,7 @@ export function registerArcUpdaterIpc(): void {
       return { ok: true as const, updateInfo: result?.updateInfo ?? null };
     } catch (err) {
       console.error('[updater] checkForUpdates failed', err);
+      recordDiagnosticEvent(app.getPath('userData'), 'update_check_failed', 'error');
       return { ok: false as const, reason: 'error' as const };
     }
   });
@@ -133,6 +138,8 @@ export function registerArcUpdaterIpc(): void {
   ipcMain.handle('arc:download-update', async () => {
     if (!app.isPackaged) return { ok: false as const };
     downloadToken?.cancel();
+    updateDownloaded = false;
+    pendingInstall = false;
     const token = new CancellationToken();
     downloadToken = token;
     try {
@@ -144,6 +151,7 @@ export function registerArcUpdaterIpc(): void {
         return { ok: false as const, cancelled: true as const };
       }
       console.error('[updater] downloadUpdate failed', err);
+      recordDiagnosticEvent(app.getPath('userData'), 'update_download_failed', 'error');
       return { ok: false as const };
     } finally {
       if (downloadToken === token) downloadToken = null;
@@ -158,8 +166,8 @@ export function registerArcUpdaterIpc(): void {
 
   ipcMain.handle('arc:quit-and-install', () => {
     if (!app.isPackaged) return { ok: false as const };
-    pendingInstall = true;
     if (!updateDownloaded) return { ok: false as const };
+    pendingInstall = true;
     autoUpdater.quitAndInstall(false, true);
     return { ok: true as const };
   });
@@ -170,8 +178,15 @@ export function initArcUpdater(): void {
 
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
+  if (process.platform === 'win32') {
+    autoUpdater.setFeedURL({ provider: 'generic', url: ARC_SITE_RELEASE_FEED });
+    // The website publishes the verified installer, not differential blockmaps.
+    autoUpdater.disableDifferentialDownload = true;
+  }
 
   autoUpdater.on('update-available', (info) => {
+    updateDownloaded = false;
+    pendingInstall = false;
     void (async () => {
       const dismissed = await readDismissedVersion();
       if (dismissed && dismissed === info.version) return;

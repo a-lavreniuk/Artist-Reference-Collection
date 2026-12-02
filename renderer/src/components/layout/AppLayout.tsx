@@ -13,6 +13,7 @@ import NotificationHost from '../notifications/NotificationHost';
 import TrashPurgeHost from '../trash/TrashPurgeHost';
 import ScreenshotHost from '../screenshot/ScreenshotHost';
 import BugReportWidget from '../bug-report/BugReportWidget';
+import SupportHost from '../bug-report/SupportHost';
 import InterfaceTourHost from '../onboarding/InterfaceTourHost';
 import { GalleryFilterProvider } from '../gallery/GalleryFilterContext';
 import { GalleryMetaProvider } from '../../context/GalleryMetaContext';
@@ -115,6 +116,7 @@ export default function AppLayout() {
         </div>
         <LibraryWrapMigrationHost />
         <BugReportWidget />
+        <SupportHost />
         <InterfaceTourHost />
       </main>
       </AutoImportHost>

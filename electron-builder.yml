@@ -49,6 +49,7 @@ win:
         - x64
   icon: build/icons/icon.ico
 nsis:
+  license: build/license.txt
   oneClick: false
   allowToChangeInstallationDirectory: true
   perMachine: false

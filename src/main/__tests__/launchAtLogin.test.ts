@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   approximateWindowsBootIdForTest,
   buildWindowsRunValueForTest,
+  detectWindowsHiddenAutostartSignal,
   getLaunchAtLoginCliArgs,
   LAUNCH_AT_LOGIN_ARG,
   LAUNCH_AT_LOGIN_HIDDEN_ARG,
@@ -90,6 +91,28 @@ describe('resolveWindowsHiddenAutostart', () => {
         pendingMarkerActive: false
       })
     ).toBe(false);
+  });
+});
+
+describe('detectWindowsHiddenAutostartSignal', () => {
+  it('reports the hidden argv flag', () => {
+    expect(
+      detectWindowsHiddenAutostartSignal({ argv: [LAUNCH_AT_LOGIN_HIDDEN_ARG], wasOpenedAtLogin: false })
+    ).toBe('hidden-argv');
+  });
+
+  it('reports the visible login argv flag', () => {
+    expect(detectWindowsHiddenAutostartSignal({ argv: [LAUNCH_AT_LOGIN_ARG], wasOpenedAtLogin: false })).toBe(
+      'login-argv'
+    );
+  });
+
+  it('reports wasOpenedAtLogin', () => {
+    expect(detectWindowsHiddenAutostartSignal({ argv: [], wasOpenedAtLogin: true })).toBe('was-opened-at-login');
+  });
+
+  it('reports nothing for a manual launch', () => {
+    expect(detectWindowsHiddenAutostartSignal({ argv: ['electron', '.'], wasOpenedAtLogin: false })).toBe(null);
   });
 });
 

@@ -648,7 +648,7 @@ export function registerArcIpc(): void {
     } catch {
       return { ok: false as const, error: 'Недопустимый URL' };
     }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:' && parsed.href !== 'mailto:support@arcapp.ru') {
       return { ok: false as const, error: 'Недопустимый URL' };
     }
     try {

@@ -11,8 +11,7 @@ export const LAUNCH_AT_LOGIN_HIDDEN_ARG = '--arc-launched-at-login-hidden';
 const WINDOWS_RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
 const PENDING_HIDDEN_AUTOSTART_FILE = 'pending-hidden-autostart';
 const PENDING_HIDDEN_AUTOSTART_CONSUMED_BOOT_FILE = 'pending-hidden-autostart-consumed-boot';
-/** Slow logon / Defender can delay Run entries past 3 minutes. */
-const WINDOWS_BOOT_WINDOW_MS = 600_000;
+const AUTO_HIDDEN_STATE_FILE = 'auto-hidden-state';
 
 export function getLaunchAtLoginCliArgs(hidden: boolean): string[] {
   return hidden ? [LAUNCH_AT_LOGIN_HIDDEN_ARG] : [LAUNCH_AT_LOGIN_ARG];
@@ -76,6 +75,10 @@ function pendingHiddenAutostartConsumedBootPath(): string {
   return path.join(app.getPath('userData'), PENDING_HIDDEN_AUTOSTART_CONSUMED_BOOT_FILE);
 }
 
+function autoHiddenStatePath(): string {
+  return path.join(app.getPath('userData'), AUTO_HIDDEN_STATE_FILE);
+}
+
 /** Stable id for the current Windows boot (second precision). */
 export function approximateWindowsBootIdForTest(nowMs: number, uptimeSec: number): string {
   return String(Math.floor((nowMs - uptimeSec * 1000) / 1000));
@@ -105,17 +108,14 @@ export function clearPendingHiddenAutostart(): void {
 }
 
 /**
- * One-shot per boot: if the pending marker exists and the machine recently
- * booted, treat this start as hidden autostart. Keeps the pending marker for
- * the next reboot; records the boot id so a later manual launch in the same
- * session does not hide again.
+ * One-shot per boot: if the pending marker exists, treat this start as hidden
+ * autostart. Keeps the pending marker for the next reboot; records the boot id
+ * so a later manual launch in the same session does not hide again.
  */
-export function consumePendingHiddenAutostart(maxBootAgeMs = WINDOWS_BOOT_WINDOW_MS): boolean {
+export function consumePendingHiddenAutostart(): boolean {
   if (process.platform !== 'win32') return false;
   try {
     fs.statSync(pendingHiddenAutostartPath());
-    const bootAgeMs = os.uptime() * 1000;
-    if (bootAgeMs > maxBootAgeMs) return false;
 
     const bootId = approximateWindowsBootId();
     const consumedPath = pendingHiddenAutostartConsumedBootPath();
@@ -216,11 +216,25 @@ export function resolveWindowsHiddenAutostart(input: {
   wasOpenedAtLogin: boolean;
   pendingMarkerActive: boolean;
 }): boolean {
-  if (wasLaunchedHiddenAtLoginFromArgv(input.argv)) return true;
-  // Registry / updater sometimes keep only the visible login flag.
-  if (wasLaunchedAtLoginFromArgv(input.argv)) return true;
-  if (input.wasOpenedAtLogin) return true;
+  if (detectWindowsHiddenAutostartSignal(input) !== null) return true;
   return input.pendingMarkerActive;
+}
+
+export type WindowsHiddenAutostartSignal =
+  | 'hidden-argv'
+  | 'login-argv'
+  | 'was-opened-at-login';
+
+/** Явные признаки автозапуска без обращения к файловой системе. */
+export function detectWindowsHiddenAutostartSignal(input: {
+  argv: readonly string[];
+  wasOpenedAtLogin: boolean;
+}): WindowsHiddenAutostartSignal | null {
+  if (wasLaunchedHiddenAtLoginFromArgv(input.argv)) return 'hidden-argv';
+  // Registry / updater иногда сохраняют только «видимый» флаг автозапуска.
+  if (wasLaunchedAtLoginFromArgv(input.argv)) return 'login-argv';
+  if (input.wasOpenedAtLogin) return 'was-opened-at-login';
+  return null;
 }
 
 export function markHiddenAutostartConsumedForCurrentBoot(): void {
@@ -232,20 +246,67 @@ export function markHiddenAutostartConsumedForCurrentBoot(): void {
   }
 }
 
+/** Была ли уже зафиксирована причина скрытого старта на текущей загрузке Windows. */
+export function wasAutoHiddenSignalRecordedForCurrentBoot(): boolean {
+  if (process.platform !== 'win32') return false;
+  try {
+    const raw = JSON.parse(fs.readFileSync(autoHiddenStatePath(), 'utf8')) as { bootId?: unknown };
+    return raw.bootId === approximateWindowsBootId();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Записывает причину, по которой старт признан тихим автозапуском.
+ * Нужна, чтобы отличить автозапуск от ручного запуска в той же сессии Windows.
+ */
+export function recordAutoHiddenSignal(reason: string): void {
+  if (process.platform !== 'win32') return;
+  try {
+    fs.writeFileSync(
+      autoHiddenStatePath(),
+      JSON.stringify({ bootId: approximateWindowsBootId(), at: Date.now(), reason }),
+      'utf8'
+    );
+  } catch {
+    // Best-effort; missing userData is unlikely after app ready.
+  }
+}
+
+/** Продлевает запись причины, пока приложение работает. */
+export function refreshAutoHiddenSignalHeartbeat(): void {
+  if (process.platform !== 'win32') return;
+  try {
+    const raw = JSON.parse(fs.readFileSync(autoHiddenStatePath(), 'utf8')) as Record<string, unknown>;
+    if (raw.bootId !== approximateWindowsBootId()) return;
+    raw.at = Date.now();
+    fs.writeFileSync(autoHiddenStatePath(), JSON.stringify(raw), 'utf8');
+  } catch {
+    // Нет записи — нечего продлевать.
+  }
+}
+
 function wasLaunchedHiddenAtLoginOnWindows(
   argv: readonly string[],
   loginItemSettings: Electron.LoginItemSettings
 ): boolean {
-  const fromLaunchSignals = resolveWindowsHiddenAutostart({
+  const signal = detectWindowsHiddenAutostartSignal({
     argv,
-    wasOpenedAtLogin: loginItemSettings.wasOpenedAtLogin === true,
-    pendingMarkerActive: false
+    wasOpenedAtLogin: loginItemSettings.wasOpenedAtLogin === true
   });
-  if (fromLaunchSignals) {
+  if (signal) {
     markHiddenAutostartConsumedForCurrentBoot();
+    recordAutoHiddenSignal(signal);
     return true;
   }
-  return consumePendingHiddenAutostart();
+
+  if (consumePendingHiddenAutostart()) {
+    recordAutoHiddenSignal('pending-marker');
+    return true;
+  }
+
+  return false;
 }
 
 export function shouldStartHiddenInTrayFromLaunch(
