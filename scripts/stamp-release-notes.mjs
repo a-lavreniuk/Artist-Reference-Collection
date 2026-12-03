@@ -12,14 +12,10 @@ const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
 const version = pkg.version;
 const notes = JSON.parse(await readFile(notesPath, 'utf8'));
 
-if (notes[version]) {
-  notes[version].buildDate = buildDate;
-} else {
-  notes[version] = {
-    buildDate,
-    changes: ['Сборка без описания изменений — дополните release-notes.json']
-  };
+if (!notes[version] || !Array.isArray(notes[version].changes) || notes[version].changes.length === 0 || notes[version].changes.some((change) => typeof change !== 'string' || !change.trim())) {
+  throw new Error(`Добавьте описание изменений для версии ${version} в release-notes.json до сборки.`);
 }
+notes[version].buildDate = buildDate;
 
 await writeFile(notesPath, `${JSON.stringify(notes, null, 2)}\n`, 'utf8');
 console.log(`release-notes.json: ${version} → buildDate ${buildDate}`);

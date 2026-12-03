@@ -72,7 +72,14 @@ export default function SupportHost() {
   }
 
   if (!open) return null;
-  return <ArcAnimatedModalHost onClose={() => { if (!busy) setOpen(false); }}>{({ requestClose }) =>
+  return <ArcAnimatedModalHost onClose={() => {
+    if (busy) return;
+    setOpen(false);
+    if (sent) {
+      setSent(false); setEmail(''); setSubject(''); setBody(''); setFiles([]);
+      setConsent(false); setDiagnostics(false); setError(''); setFileError(''); setEmailTouched(false);
+    }
+  }}>{({ requestClose }) =>
     <FloatingModalPanel ref={modalRef} panelId="support-modal" defaultWidth={500} className="arc-modal arc-support-modal arc-ui-kit-scope" data-elevation="raised" data-input-size="m" data-btn-size="s" role="dialog" aria-modal="true" aria-labelledby="support-title" onClick={(event) => event.stopPropagation()}>
       <header className="arc-modal__header arc-modal__header--title"><h3 className="arc-modal__title" id="support-title">Обращение в поддержку</h3><button type="button" className="arc-modal__close" aria-label="Закрыть" disabled={busy} onClick={requestClose}><span className="tab-icon arc-icon-close" aria-hidden="true" /></button></header>
       <div className="arc-modal__body arc-support-modal__body">

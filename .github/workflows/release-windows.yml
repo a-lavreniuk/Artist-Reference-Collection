@@ -71,16 +71,3 @@ jobs:
             --clobber
 
           node scripts/update-github-release-body.mjs "$VERSION"
-
-      - name: Mirror release assets to GitLab
-        env:
-          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
-          ARC_RELEASE_VERSION: ${{ github.ref_name }}
-          ARC_GITLAB_PROJECT_ID: '84578247'
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p dist-electron/_gitlab-mirror
-          cp "dist-electron/release-assets/"* "dist-electron/_gitlab-mirror/"
-          ls -la dist-electron/_gitlab-mirror
-          node scripts/upload-local-release-to-gitlab.mjs

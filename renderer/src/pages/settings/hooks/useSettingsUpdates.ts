@@ -61,7 +61,7 @@ export function useSettingsUpdates() {
         setInstalledVersion(installed);
         setVersions(notesRes.versions);
         const hasInstalled = notesRes.versions.some((v) => v.version === installed);
-        setSelectedVersion(hasInstalled ? installed : (notesRes.versions[0]?.version ?? installed));
+        setSelectedVersion(hasInstalled ? installed : null);
       } finally {
         setLoading(false);
       }

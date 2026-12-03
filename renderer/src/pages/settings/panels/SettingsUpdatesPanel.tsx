@@ -9,6 +9,7 @@ const LABEL_DESCRIPTION =
 export default function SettingsUpdatesPanel() {
   const {
     loading,
+    installedVersion,
     versions,
     selectedEntry,
     checkState,
@@ -34,7 +35,7 @@ export default function SettingsUpdatesPanel() {
           <SettingsSeparator />
 
           {loading ? null : versions.length === 0 || !selectedEntry ? (
-            <p className="text-m arc-settings-updates-panel__empty">История версий пока недоступна.</p>
+            <div><p className="text-m">Установленная версия: {installedVersion ?? "неизвестна"}</p><p className="text-m arc-settings-updates-panel__empty">Описание этой версии пока недоступно.</p></div>
           ) : (
             <>
               <div className="arc-settings-updates-panel__head">
@@ -48,6 +49,10 @@ export default function SettingsUpdatesPanel() {
                 </div>
               </div>
 
+            </>
+          )}
+
+          {!loading && <>
               <SettingsSeparator />
 
               <div className="arc-settings-updates-actions">
@@ -96,8 +101,7 @@ export default function SettingsUpdatesPanel() {
                   </button>
                 </div>
               </div>
-            </>
-          )}
+            </>}
         </div>
       </div>
     </>
