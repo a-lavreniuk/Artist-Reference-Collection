@@ -61,7 +61,6 @@ import {
 } from './autostartDebugLog';
 import { registerAutoImportIpc, restartAutoImportWatcher } from './autoImportWatcher';
 import { applyStoredScreenshotShortcut, unregisterScreenshotShortcuts } from './screenshotShortcut';
-import { applyStoredFeedbackShortcut, registerFeedbackIpc, unregisterFeedbackShortcut } from './feedbackShortcut';
 import { registerScreenshotIpc } from './screenshotCapture';
 import { destroyScreenshotOverlay, registerScreenshotPickerIpc } from './screenshotOverlay';
 import { destroyScreenshotWindowPicker, registerScreenshotWindowPickerIpc } from './screenshotWindowPicker';
@@ -282,10 +281,8 @@ app.whenReady().then(async () => {
   registerColorEyedropperIpc();
   registerCardViewerIpc();
   registerOnboardingWindowModeIpc();
-  registerFeedbackIpc();
   registerAutoImportIpc();
   void applyStoredScreenshotShortcut();
-  applyStoredFeedbackShortcut();
   void readAppPreferences().then((loadedPrefs) => {
     restartAutoImportWatcher();
     if (loadedPrefs.aiSemanticSearchEnabled) scheduleIdleIndexing();
@@ -354,7 +351,6 @@ if (!mcpStdioMode) {
         destroyAppTray();
         unregisterDevToolsShortcuts();
         unregisterScreenshotShortcuts();
-        unregisterFeedbackShortcut();
         destroyScreenshotOverlay();
         destroyScreenshotWindowPicker();
         destroyColorEyedropper();

@@ -126,7 +126,7 @@ describe('renderer UI smoke', () => {
     );
     expect(html).toContain('Что-то пошло не так');
     expect(html).toContain('Перезагрузить');
-    expect(html).toContain('Сообщить о проблеме');
+    expect(html).not.toContain('Сообщить о проблеме');
     expect(html).toContain('Скопировать в буфер');
     expect(html).toContain('smoke-crash');
   });

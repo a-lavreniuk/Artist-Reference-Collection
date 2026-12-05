@@ -2,9 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import EmptyState from '../empty-state/EmptyState';
 import NotificationHost from '../notifications/NotificationHost';
 import { EMPTY_STATE_COPY } from '../../content/emptyStates';
-import { openBugReportForm } from '../../services/bugReportService';
 import { hydrateArcNavbarIcons } from '../layout/navbarIconHydrate';
-import SupportHost from '../bug-report/SupportHost';
 
 function formatErrorDetails(error: Error): string {
   const message = error.message?.trim() || String(error);
@@ -52,18 +50,13 @@ export default function ErrorScreen({ error }: Props) {
 
   return (
     <NotificationHost>
-      <SupportHost />
       <div ref={screenRef} className="arc-error-screen" role="alert" aria-live="assertive">
         <EmptyState
           {...copy}
           fill
           primaryActionIconClass="arc-icon-refresh"
-          secondaryActionIconClass="arc-icon-bug"
           onPrimaryAction={() => {
             window.location.reload();
-          }}
-          onSecondaryAction={() => {
-            void openBugReportForm();
           }}
         >
           <div className="arc-error-screen__log arc-ui-kit-scope" data-btn-size="s" data-input-size="m">

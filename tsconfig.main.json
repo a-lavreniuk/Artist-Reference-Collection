@@ -4,8 +4,17 @@
     "outDir": "./main",
     "rootDir": "./src/main",
     "module": "commonjs",
-    "types": ["node"]
+    "types": [
+      "node"
+    ]
   },
-  "include": ["src/main/**/*"],
-  "exclude": ["src/main/**/__tests__/**"]
+  "include": [
+    "src/main/**/*"
+  ],
+  "exclude": [
+    "src/main/**/__tests__/**",
+    "src/main/feedbackShortcut.ts",
+    "src/main/feedback/bugReportLink.ts",
+    "src/main/feedback/supportSubmission.ts"
+  ]
 }

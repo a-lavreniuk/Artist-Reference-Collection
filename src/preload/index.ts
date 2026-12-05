@@ -574,20 +574,6 @@ contextBridge.exposeInMainWorld('arc', {
     ipcRenderer.on('arc:mcp-tag-catalog-changed', fn);
     return () => ipcRenderer.removeListener('arc:mcp-tag-catalog-changed', fn);
   },
-  openBugReportForm: () =>
-    ipcRenderer.invoke('arc:bug-report-open') as Promise<
-      | { ok: true; formUrl: string }
-      | { ok: false; error: string; code?: string }
-    >,
-  getBugReportFormUrl: () =>
-    ipcRenderer.invoke('arc:bug-report-get-url') as Promise<string | null>,
-  getSupportDiagnostics: () => ipcRenderer.invoke('arc:support-diagnostics'),
-  submitSupportRequest: (payload: unknown) => ipcRenderer.invoke('arc:support-submit', payload),
-  onSupportOpen: (cb: () => void) => {
-    const fn = () => cb();
-    ipcRenderer.on('arc:support-open', fn);
-    return () => ipcRenderer.removeListener('arc:support-open', fn);
-  },
   screenshotPickerConfirm: (region: { x: number; y: number; width: number; height: number }) =>
     ipcRenderer.invoke('arc:screenshot-picker-confirm', region) as Promise<{ ok: boolean }>,
   screenshotPickerCancel: () =>

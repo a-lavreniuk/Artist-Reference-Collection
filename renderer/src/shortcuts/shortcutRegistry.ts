@@ -148,14 +148,6 @@ export const SHORTCUTS: readonly ShortcutDefinition[] = [
     settingsVisible: true
   },
   {
-    id: 'global.feedback',
-    groupId: 'global',
-    label: 'Сообщить о проблеме',
-    defaultAccelerator: FEEDBACK_ACCELERATOR,
-    scope: 'global',
-    settingsVisible: true
-  },
-  {
     id: 'global.search',
     groupId: 'global',
     label: 'Поиск',

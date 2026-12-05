@@ -10,6 +10,9 @@ directories:
   buildResources: build
 files:
   - main/**/*
+  - "!main/feedbackShortcut.js"
+  - "!main/feedback/bugReportLink.js"
+  - "!main/feedback/supportSubmission.js"
   - preload/**/*
   - renderer/dist/**/*
   - package.json

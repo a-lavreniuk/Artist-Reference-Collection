@@ -242,7 +242,7 @@ export const INTERFACE_TOUR_STEPS: readonly InterfaceTourStep[] = [
     placement: 'left',
     body:
       'Если возникла проблема, сообщите о\u00A0ней через плавающую кнопку или меню. Так вы сможете отправить сообщение об\u00A0ошибке или поделиться предложением по\u00A0улучшению ARC',
-    enabled: true
+    enabled: false
   },
   {
     id: 'statistics',

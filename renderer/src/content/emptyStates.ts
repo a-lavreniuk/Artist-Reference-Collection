@@ -138,10 +138,8 @@ export const EMPTY_STATE_COPY = {
   appCrash: {
     title: 'Что-то пошло не так',
     subtitle:
-      'Интерфейс выключился из-за критической ошибки. Можно попробовать перезагрузить окно или отправить сообщение о проблеме, прикрепив отчёт об ошибке.',
+      'Интерфейс выключился из-за критической ошибки. Попробуйте перезагрузить окно.',
     primaryActionLabel: 'Перезагрузить',
     primaryActionVariant: 'brand',
-    secondaryActionLabel: 'Сообщить о проблеме',
-    secondaryActionVariant: 'outline'
   }
 } as const satisfies Record<string, EmptyStateCopy>;

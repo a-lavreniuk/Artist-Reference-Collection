@@ -28,9 +28,9 @@ describe('interface tour segments', () => {
     expect(chrome.map((step) => step.id)).not.toContain('statistics');
   });
 
-  it('rest segment is cards then bug report', () => {
+  it('rest segment contains card steps', () => {
     const rest = stepsForSegment('rest');
-    expect(rest.map((step) => step.id)).toEqual(['card_open', 'card_fields', 'card_actions', 'bug_report']);
+    expect(rest.map((step) => step.id)).toEqual(['card_open', 'card_fields', 'card_actions']);
   });
 
   it('drops removed tour steps from the enabled list', () => {
@@ -73,9 +73,9 @@ describe('interface tour segments', () => {
     expect(stepsForSegment('full').map((step) => step.id)).not.toContain('thanks');
     expect(stepsForSegment('chrome', { includeThanks: true }).map((step) => step.id)).not.toContain('thanks');
     expect(stepsForSegment('full', { includeThanks: true }).at(-1)?.id).toBe('thanks');
-    expect(stepsForSegment('full', { includeThanks: true }).at(-2)?.id).toBe('bug_report');
+    expect(stepsForSegment('full', { includeThanks: true }).at(-2)?.id).toBe('card_actions');
     expect(stepsForSegment('rest', { includeThanks: true }).at(-1)?.id).toBe('thanks');
-    expect(stepsForSegment('rest', { includeThanks: true }).at(-2)?.id).toBe('bug_report');
+    expect(stepsForSegment('rest', { includeThanks: true }).at(-2)?.id).toBe('card_actions');
     expect(INTERFACE_TOUR_THANKS_STEP.body).toMatch(/Спасибо/);
     expect(shouldIncludeThanksStep({ replay: true, segment: 'full' })).toBe(false);
     expect(shouldIncludeThanksStep({ replay: false, segment: 'full' })).toBe(true);
