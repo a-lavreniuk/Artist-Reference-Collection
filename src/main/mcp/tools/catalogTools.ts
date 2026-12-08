@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import sharp from 'sharp';
 
 import {
   deleteCategoryFromDb,
@@ -129,6 +130,36 @@ export function registerCatalogTools(ctx: McpRegisterContext): void {
         }
       },
       async (input) => runMcpWrite(deps, (root) => updateTagRecord(root, input))
+    );
+  });
+
+  registerIfEnabled('arc_set_tag_image', () => {
+    server.registerTool(
+      'arc_set_tag_image',
+      {
+        description: desc('arc_set_tag_image'),
+        inputSchema: {
+          tagId: tagIdSchema,
+          imageDataUrl: z.string().max(8_000_000).nullable().describe('Изображение в формате data:image/...;base64,... или null для удаления')
+        }
+      },
+      async ({ tagId, imageDataUrl }) => runMcpWrite(deps, async (root) => {
+        let tooltipImage: string | null = null;
+        if (imageDataUrl !== null) {
+          const match = /^data:image\/(?:png|jpeg|webp|gif);base64,([A-Za-z0-9+/]+={0,2})$/i.exec(imageDataUrl);
+          if (!match) throw new Error('Ожидается изображение PNG, JPEG, WebP или GIF в base64 data URL');
+          const bytes = Buffer.from(match[1], 'base64');
+          if (!bytes.length || bytes.length > 6_000_000) throw new Error('Размер изображения превышает 6 МБ');
+          try {
+            const encoded = await sharp(bytes, { limitInputPixels: 40_000_000 }).rotate().resize(192, 108, { fit: 'cover', position: 'centre' }).png().toBuffer();
+            tooltipImage = `data:image/png;base64,${encoded.toString('base64')}`;
+          } catch {
+            throw new Error('Не удалось прочитать изображение');
+          }
+        }
+        const tag = updateTagRecord(root, { tagId, tooltipImage });
+        return { tagId: tag.id, name: tag.name, description: tag.description, hasImage: Boolean(tag.tooltipImage) };
+      })
     );
   });
 

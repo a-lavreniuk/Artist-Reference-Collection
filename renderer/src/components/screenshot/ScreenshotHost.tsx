@@ -7,6 +7,7 @@ import {
   getCardById
 } from '../../services/db';
 import { getAppPreferencesSync } from '../../services/appPreferencesRuntime';
+import { showAppNotification } from '../../services/notificationService';
 import { toggleCollectionOnCardIds } from '@arc-main-shared/collectionHierarchy';
 
 type Props = {

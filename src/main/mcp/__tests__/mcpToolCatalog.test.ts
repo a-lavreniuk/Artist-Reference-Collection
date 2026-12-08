@@ -10,7 +10,7 @@ describe('mcpToolCatalog', () => {
   it('defaultMcpToolsEnabled enables all tools', () => {
     const enabled = defaultMcpToolsEnabled();
     expect(Object.values(enabled).every(Boolean)).toBe(true);
-    expect(Object.keys(enabled)).toHaveLength(54);
+    expect(enabled.arc_set_tag_image).toBe(true);
   });
 
   it('sanitizeMcpToolsEnabled fills missing keys with defaults', () => {

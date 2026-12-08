@@ -27,8 +27,13 @@
 }
 
 .arc-tooltip--variant-rich {
-  /* Figma 146:5400 — 192×108 + padding 6+6 */
-  max-width: 204px;
+  max-width: 192px;
+}
+
+.arc-tooltip--variant-rich .arc-tooltip__inner {
+  padding: 0;
+  overflow: hidden;
+  border-radius: var(--s-2);
 }
 
 .arc-tooltip__inner {

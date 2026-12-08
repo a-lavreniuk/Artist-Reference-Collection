@@ -902,11 +902,11 @@ button.color-swatch-inline:disabled {
 
 /* Rich-tooltip метки: Figma 146:5400 — 192×108, radius 4px, без обводки */
 .arc-tag-preview-frame--thumb {
-  width: 192px;
+  width: 100%;
   height: 108px;
   aspect-ratio: auto;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--s-2) var(--s-2) 0 0;
 }
 
 /* Список категорий в модалке переноса меток: строки dropdown лежат прямо в теле модалки, отступы — на внутреннем __pad, чтобы скролл обрезал у края зоны */

@@ -209,6 +209,11 @@ export const MCP_TOOL_COPY = {
     label: 'Редактировать метку',
     description: `Изменяет метку в каталоге. ${MCP_CATALOG_HINT} ${MCP_CONFIRM_HINT}`
   },
+  arc_set_tag_image: {
+    groupId: 'catalog-write',
+    label: 'Изменить изображение метки',
+    description: `Добавляет, заменяет или удаляет изображение туллтипа метки. Сначала изучите название и описание метки через arc_list_tags, подберите подходящее изображение, при необходимости найдите и скачайте его из интернета и передайте как base64 data URL. Для удаления передайте null. ${MCP_CONFIRM_HINT}`
+  },
   arc_delete_tag: {
     groupId: 'catalog-write',
     label: 'Удалить метку',

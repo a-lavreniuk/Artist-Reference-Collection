@@ -13,12 +13,12 @@ export function TagTooltipBody({ description, imageDataUrl }: TagTooltipBodyProp
 
   return (
     <div className="arc-tag-tooltip">
-      {hasText ? <div className="arc-tag-tooltip__text">{description}</div> : null}
       {hasImage ? (
         <div className="arc-tag-preview-frame arc-tag-preview-frame--thumb" aria-hidden={!hasText}>
           <img src={imageDataUrl} alt="" loading="lazy" decoding="async" />
         </div>
       ) : null}
+      {hasText ? <div className="arc-tag-tooltip__text">{description}</div> : null}
     </div>
   );
 }

@@ -19,7 +19,7 @@ vi.mock('../notifyRenderer', () => ({
   notifyRendererTagCatalogChanged: () => notifyRendererTagCatalogChanged()
 }));
 
-import { createCategory, createTag } from '../tagCatalogService';
+import { createCategory, createTag, updateTagRecord } from '../tagCatalogService';
 
 const ROOT = '/library';
 
@@ -32,6 +32,19 @@ describe('tagCatalogService', () => {
     notifyRendererTagCatalogChanged.mockReset();
     listCategories.mockReturnValue([]);
     listAllTags.mockReturnValue([]);
+  });
+
+  it('updates, preserves and removes a tag tooltip image', () => {
+    listCategories.mockReturnValue([{ id: 'c1', name: 'Nature', colorHex: '#EAB308', weight: 'neutral', sortIndex: 0, createdAt: '2026-01-01' }]);
+    const tag: TagRow = { id: 't1', categoryId: 'c1', name: 'Cat', usageCount: 0, description: 'Animal', tooltipImage: 'old' };
+    listAllTags.mockReturnValue([tag]);
+    expect(updateTagRecord(ROOT, { tagId: 't1', tooltipImage: 'new' }).tooltipImage).toBe('new');
+    expect(updateTagRecord(ROOT, { tagId: 't1', name: 'Cat' }).tooltipImage).toBe('old');
+    const removed = updateTagRecord(ROOT, { tagId: 't1', tooltipImage: null });
+    expect(removed.tooltipImage).toBeUndefined();
+    expect(removed.description).toBe('Animal');
+    expect(upsertTag).toHaveBeenLastCalledWith(ROOT, removed);
+    expect(notifyRendererTagCatalogChanged).toHaveBeenCalled();
   });
 
   it('createCategory rejects empty name', () => {

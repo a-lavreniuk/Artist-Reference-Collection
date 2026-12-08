@@ -60,6 +60,7 @@ export type UpdateTagInput = {
   name?: string;
   categoryId?: string;
   description?: string;
+  tooltipImage?: string | null;
   allowAutoCreatedCategory?: boolean;
 };
 
@@ -220,6 +221,10 @@ export function updateTagRecord(libraryRoot: string, input: UpdateTagInput): Tag
   };
   if (!description) {
     delete updated.description;
+  }
+  if (input.tooltipImage !== undefined) {
+    if (input.tooltipImage === null) delete updated.tooltipImage;
+    else updated.tooltipImage = input.tooltipImage;
   }
   upsertTag(libraryRoot, updated);
   notifyRendererTagCatalogChanged();
