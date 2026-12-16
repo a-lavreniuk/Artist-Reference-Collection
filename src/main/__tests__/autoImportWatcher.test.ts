@@ -244,4 +244,19 @@ describe.skipIf(!supportsSqlite())('auto-import across filesystem, queue and car
     expect((await snapshot()).folders[0]).toMatchObject({ available: true, pending: 0 });
     expect(cards()).toHaveLength(1);
   }, 15_000);
+
+  it('keeps cancelled review files pending and defers confirmation for the running ARC session', async () => {
+    runtime.id = 'library-review';
+    const source = path.join(runtime.temp, 'pending-review');
+    await mkdir(source);
+    await makeImage(path.join(source, 'one.png'));
+    await configure(source);
+    await vi.waitFor(async () => expect((await snapshot()).folders[0]?.pendingNames).toEqual(['one.png']), { timeout: 6000 });
+    expect(await action({ type: 'defer-review' })).toEqual({ ok: true });
+    stopAutoImportWatcher();
+    await rescanAutoImportFolder();
+    expect(await snapshot()).toMatchObject({ reviewDeferred: true, folders: [{ pending: 1, queued: 0 }] });
+    expect(await confirmPending()).toMatchObject({ ok: false });
+    expect(cards()).toHaveLength(0);
+  }, 12_000);
 });

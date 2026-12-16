@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { AutoImportCommand, AutoImportFolder, AutoImportFolderStatus, AutoImportSnapshot, AutoImportSourceAction } from '@arc-main-shared/autoImport';
+import type { AutoImportCommand, AutoImportFolder, AutoImportSnapshot, AutoImportSourceAction } from '@arc-main-shared/autoImport';
 import { EmptyState } from '../../../components/empty-state';
 import CollectionPickerTree from '../../../components/gallery/CollectionPickerTree';
 import TagPickerPanel from '../../../components/gallery/TagPickerPanel';
+import AutoImportDialog from '../../../components/import/AutoImportDialog';
 import ArcToggle from '../../../components/settings/ArcToggle';
 import SettingsCheckboxRow from '../../../components/settings/SettingsCheckboxRow';
 import SettingsRadioRow from '../../../components/settings/SettingsRadioRow';
@@ -16,7 +17,6 @@ import {
   ARC_CATEGORIES_CHANGED_EVENT, ARC_COLLECTIONS_CHANGED_EVENT, getAllCollections, getTagsByCategory, getVisibleCategories,
   type CollectionRecord
 } from '../../../services/db';
-import { formatBytes } from '../../../utils/formatBytes';
 
 type Draft = Omit<AutoImportFolder, 'id'> & { id?: string };
 type Action = AutoImportCommand;
@@ -105,7 +105,7 @@ function Tags({
 }
 
 function FolderEditor({
-  draft, onChange, onClose, onSave, onRemove, onScan, pickFolder, busy, tagNames, collections
+  draft, onChange, onClose, onSave, onRemove, onScan, pickFolder, busy, error, tagNames, collections
 }: {
   draft: Draft;
   onChange: (draft: Draft) => void;
@@ -115,18 +115,34 @@ function FolderEditor({
   onScan: () => void;
   pickFolder: () => void;
   busy: boolean;
+  error: string;
   tagNames: Map<string, string>;
   collections: CollectionRecord[];
 }) {
   const [tagsOpen, setTagsOpen] = useState(false);
   const [collectionSearch, setCollectionSearch] = useState('');
+  const [pickedCollections, setPickedCollections] = useState<string[] | null>(null);
   return (
-    <section className="arc-auto-import-panel" aria-label="Настройки папки">
-      <h3 className="arc-settings-block__title">{draft.id ? 'Настройки папки' : 'Новая папка'}</h3>
+    <>
+    {!tagsOpen && !pickedCollections && (
+    <AutoImportDialog id="auto-import-folder" title={draft.id ? 'Настройки папки' : 'Новая папка'}
+      busy={busy} onClose={onClose} actions={(close) => (
+        <>
+          <ActionButton onClick={close} disabled={busy}>Отмена</ActionButton>
+          <div className="arc-modal__footer-right">
+            <ActionButton primary onClick={onSave} disabled={busy}>Сохранить</ActionButton>
+          </div>
+        </>
+      )}>
+      <div className="arc-auto-import-modal-group">
+      <p className="text-m">Папка на диске</p>
       <div className="arc-auto-import-actions">
         <span className="text-s arc-auto-import-path">{draft.path}</span>
         <ActionButton onClick={pickFolder} disabled={busy}>Изменить путь</ActionButton>
       </div>
+      </div>
+      <div className="arc-auto-import-modal-group">
+      <p className="text-m">Метки</p>
       <div className="arc-auto-import-actions">
         <ActionButton onClick={() => setTagsOpen(true)} disabled={busy}>Выбрать метки</ActionButton>
         <span className="text-s">{draft.tagIds.map((id) => tagNames.get(id) ?? 'Недоступная метка').join(', ')}</span>
@@ -134,12 +150,44 @@ function FolderEditor({
       {!!draft.tagIds.length && (
         <ActionButton onClick={() => onChange({ ...draft, tagIds: [] })} disabled={busy}>Снять все метки</ActionButton>
       )}
-      {tagsOpen && (
-        <Tags ids={draft.tagIds} onSet={(tagIds) => onChange({ ...draft, tagIds })} onClose={() => setTagsOpen(false)} />
-      )}
-      <details>
-        <summary className="text-m">Коллекции · {draft.collectionIds.length}</summary>
-        <div className="arc-auto-import-picker">
+      </div>
+      <div className="arc-auto-import-modal-group">
+        <p className="text-m">Коллекции</p>
+        <div className="arc-auto-import-actions">
+          <ActionButton disabled={busy} onClick={() => {
+            setCollectionSearch('');
+            setPickedCollections(draft.collectionIds);
+          }}>Выбрать коллекции</ActionButton>
+          {draft.collectionIds.length > 0 && <span className="text-s hint">Выбрано — {draft.collectionIds.length}</span>}
+        </div>
+      </div>
+      <div className="arc-auto-import-modal-group">
+        <p className="text-m">Действие с исходниками</p>
+        <SourceActionOptions selected={draft.sourceAction} onSelect={(sourceAction) => onChange({ ...draft, sourceAction })} />
+      </div>
+      {draft.id && <div className="arc-auto-import-actions">
+        <ActionButton onClick={onScan} disabled={busy}>Сканировать снова</ActionButton>
+        <ActionButton onClick={onRemove} disabled={busy}>Убрать из автоимпорта</ActionButton>
+      </div>}
+      {error && <p className="text-s" role="alert">{error}</p>}
+    </AutoImportDialog>
+    )}
+    {tagsOpen && (
+      <Tags ids={draft.tagIds} onSet={(tagIds) => onChange({ ...draft, tagIds })} onClose={() => setTagsOpen(false)} />
+    )}
+    {pickedCollections && (
+      <AutoImportDialog id="auto-import-collections" title="Выбрать коллекции" onClose={() => setPickedCollections(null)}
+        actions={(close) => (
+          <>
+            <ActionButton onClick={close}>Отмена</ActionButton>
+            <div className="arc-modal__footer-right">
+              <ActionButton primary onClick={() => {
+                onChange({ ...draft, collectionIds: pickedCollections });
+                setPickedCollections(null);
+              }}>Готово</ActionButton>
+            </div>
+          </>
+        )}>
           <label className="field">
             <input className="input" type="search" aria-label="Поиск коллекций" placeholder="Поиск коллекций"
               value={collectionSearch} onChange={(event) => setCollectionSearch(event.currentTarget.value)} />
@@ -150,72 +198,34 @@ function FolderEditor({
             previews={{}}
             counts={{}}
             disabled={busy}
-            isSelected={(id) => draft.collectionIds.includes(id)}
-            onToggle={(id) => onChange({ ...draft, collectionIds: toggled(draft.collectionIds, id) })}
+            isSelected={(id) => pickedCollections.includes(id)}
+            onToggle={(id) => setPickedCollections(toggled(pickedCollections, id))}
           />
-          {!!draft.collectionIds.length && (
-            <ActionButton onClick={() => onChange({ ...draft, collectionIds: [] })} disabled={busy}>Снять все коллекции</ActionButton>
+          {!!pickedCollections.length && (
+            <ActionButton onClick={() => setPickedCollections([])} disabled={busy}>Снять выбор</ActionButton>
           )}
-        </div>
-      </details>
-      <div>
-        <p className="text-m">Действие с исходниками</p>
-        <SourceActionOptions selected={draft.sourceAction} onSelect={(sourceAction) => onChange({ ...draft, sourceAction })} />
-      </div>
-      <div className="arc-auto-import-actions">
-        <ActionButton primary onClick={onSave} disabled={busy}>Сохранить</ActionButton>
-        <ActionButton onClick={onClose} disabled={busy}>Закрыть</ActionButton>
-        {draft.id && <ActionButton onClick={onScan} disabled={busy}>Сканировать снова</ActionButton>}
-        {draft.id && <ActionButton onClick={onRemove} disabled={busy}>Убрать папку из автоимпорта</ActionButton>}
-      </div>
-    </section>
+      </AutoImportDialog>
+    )}
+    </>
   );
 }
 
 function QueueSection({
-  snapshot, selected, busy, run
+  snapshot, busy, run
 }: {
   snapshot: AutoImportSnapshot;
-  selected: Set<string>;
   busy: boolean;
   run: (action: Action) => void;
 }) {
   const folders = snapshot.folders;
-  const eligible = snapshot.enabled ? folders.filter((folder) => folder.enabled && folder.available && folder.pending) : [];
-  const selectedEligible = eligible.filter(({ id }) => selected.has(id));
-  const pending = eligible.reduce((sum, folder) => sum + folder.pending, 0);
-  const bytes = eligible.reduce((sum, folder) => sum + folder.pendingBytes, 0);
   const queued = folders.reduce((sum, folder) => sum + folder.queued, 0);
   const imported = folders.reduce((sum, folder) => sum + folder.imported, 0);
   const failed = folders.filter((folder) => folder.failed);
   const blocked = folders.filter((folder) => folder.blocked);
-  const confirm = (items: AutoImportFolderStatus[]) => run({
-    type: 'confirm', folders: items.map(({ id, pendingToken }) => ({ id, token: pendingToken }))
-  });
-  const free = snapshot.freeBytes;
-  const fits = (size: number) => free === null || free >= size;
+  if (!queued && !failed.length && !blocked.length && !snapshot.sourceRequests.length && !snapshot.recentErrors.length) return null;
   return (
     <section className="arc-auto-import-panel" aria-label="Очередь автоимпорта">
       <h3 className="arc-settings-block__title">Добавление файлов</h3>
-      <p className="text-s" aria-live="polite">
-        {snapshot.scanning ? 'Сканирование папок. ' : ''}
-        Готово к добавлению — {pending} ({formatBytes(bytes)}).
-        {free !== null ? ` Свободно в библиотеке — ${formatBytes(free)}.` : ''}
-      </p>
-      {pending > 0 && (
-        <div className="arc-auto-import-actions">
-          <ActionButton primary onClick={() => confirm(eligible)} disabled={busy || !fits(bytes)}>Добавить все</ActionButton>
-          {!!selectedEligible.length && (
-            <ActionButton
-              onClick={() => confirm(selectedEligible)}
-              disabled={busy || !fits(selectedEligible.reduce((sum, folder) => sum + folder.pendingBytes, 0))}
-            >
-              Добавить из выбранных
-            </ActionButton>
-          )}
-        </div>
-      )}
-      {!!pending && !fits(bytes) && <p className="text-s hint">Для всех найденных файлов не хватает места.</p>}
       <p className="text-s">Всего добавлено — {imported} · Сейчас в очереди — {queued}</p>
       {(imported > 0 || queued > 0 || failed.length > 0 || blocked.length > 0) && (
         <details>
@@ -231,7 +241,7 @@ function QueueSection({
           </ul>
         </details>
       )}
-      {snapshot.waitingForSpace && <p role="status" className="text-s">Освободите место в библиотеке и нажмите «Продолжить».</p>}
+      {snapshot.waitingForSpace && <p role="status" className="text-s">Освободите место на диске и нажмите «Продолжить».</p>}
       {(queued > 0 || failed.length > 0 || blocked.length > 0) && (
         <div className="arc-auto-import-actions">
           {queued > 0 && (
@@ -356,18 +366,25 @@ function AutoImportSettings({ snapshot }: { snapshot: AutoImportSnapshot }) {
 
   return (
     <>
-      <div className="arc-auto-import-actions">
+      <div className="arc-auto-import-toolbar">
         <SettingsToggleRow label="Включить автоимпорт" pressed={snapshot.enabled} disabled={busy}
-          onPressedChange={(enabled) => void run({ type: 'enable', enabled })} />
-        <ActionButton primary disabled={busy} onClick={() => void pickFolder()}>Добавить папку</ActionButton>
+          onPressedChange={(enabled) => {
+            if (!enabled) {
+              setDraft(null);
+              setSelected(new Set());
+              setQuery('');
+            }
+            void run({ type: 'enable', enabled });
+          }} />
+        {snapshot.enabled && <ActionButton primary disabled={busy} onClick={() => void pickFolder()}>Добавить папку</ActionButton>}
       </div>
-      {error && <p className="text-s" role="alert">{error}</p>}
-      {draft && (
+      {error && !draft && <p className="text-s" role="alert">{error}</p>}
+      {snapshot.enabled && draft && (
         <FolderEditor
           key={draft.id ?? 'new'}
           draft={draft}
           onChange={setDraft}
-          onClose={() => setDraft(null)}
+          onClose={() => { setDraft(null); setError(''); }}
           onSave={() => void run({ type: 'save-folder', folder: draft }).then((ok) => { if (ok) setDraft(null); })}
           onRemove={() => {
             if (!draft.id) return;
@@ -376,18 +393,21 @@ function AutoImportSettings({ snapshot }: { snapshot: AutoImportSnapshot }) {
           onScan={() => { if (draft.id) void run({ type: 'scan', ids: [draft.id] }); }}
           pickFolder={() => void pickFolder(draft)}
           busy={busy}
+          error={error}
           collections={collections}
           tagNames={tagNames}
         />
       )}
-      <QueueSection snapshot={snapshot} selected={selected} busy={busy} run={(action) => void run(action)} />
-      {folders.length === 0 ? <EmptyState {...EMPTY_STATE_COPY.autoImportNoFolders} layout="inline" /> : (
-        <section className="arc-auto-import-panel" aria-label="Папки автоимпорта">
+      {folders.length > 0 && (
+        <section className="arc-auto-import-panel" aria-labelledby="autoImportFoldersTitle">
+          <h3 className="arc-settings-block__title" id="autoImportFoldersTitle">Папки автоимпорта</h3>
+          {snapshot.enabled && (folders.length >= 8 || query) && (
           <label className="field">
             <input className="input" type="search" aria-label="Поиск папок автоимпорта" placeholder="Путь или метка"
               value={query} onChange={(event) => setQuery(event.currentTarget.value)} />
           </label>
-          {!!visible.length && (
+          )}
+          {snapshot.enabled && visible.length > 1 && (
             <div className="arc-auto-import-actions">
               <SettingsCheckboxRow
                 label={allVisibleSelected ? 'Снять выбор в списке' : 'Выбрать все в списке'}
@@ -404,7 +424,7 @@ function AutoImportSettings({ snapshot }: { snapshot: AutoImportSnapshot }) {
               {!!selectedIds.length && <span className="text-s hint">Выбрано — {selectedIds.length}</span>}
             </div>
           )}
-          {!!selectedIds.length && (
+          {snapshot.enabled && selectedIds.length > 0 && (
             <details>
               <summary className="text-m">Действия с выбранными папками</summary>
               <div className="arc-auto-import-picker">
@@ -431,34 +451,36 @@ function AutoImportSettings({ snapshot }: { snapshot: AutoImportSnapshot }) {
           )}
           {visible.length === 0 && <EmptyState {...EMPTY_STATE_COPY.autoImportNoResults} layout="inline" />}
           <div className="arc-auto-import-list">
-            {visible.map((folder) => {
+            {(snapshot.enabled ? visible : folders).map((folder) => {
               const name = nameFromPath(folder.path);
-              const status = !folder.enabled ? 'Выключена' : !snapshot.enabled ? 'Автоимпорт выключен'
+              const status = !snapshot.enabled || !folder.enabled ? 'Выключена'
                 : folder.available === false ? 'Папка недоступна' : folder.available === null ? 'Проверка папки'
-                : folder.pending ? `Готово — ${folder.pending}` : folder.queued ? `В очереди — ${folder.queued}` : 'Отслеживается';
+                : folder.pending ? (snapshot.reviewDeferred ? 'Отложено до перезапуска' : `Готово — ${folder.pending}`)
+                : folder.queued ? `В очереди — ${folder.queued}` : 'Отслеживается';
               return (
-                <div className="arc-auto-import-row" key={folder.id}>
-                  <button type="button" className="arc-settings-check-row" role="checkbox"
+                <div className={`arc-auto-import-row${!snapshot.enabled ? ' arc-auto-import-row--disabled' : ''}`} key={folder.id}>
+                  {snapshot.enabled && folders.length > 1 && <button type="button" className="arc-settings-check-row" role="checkbox"
                     aria-label={`Выбрать ${folder.path}`} aria-checked={selected.has(folder.id)}
                     onClick={() => setSelected((previous) => new Set(toggled([...previous], folder.id)))}>
                     <ArcCheckbox checked={selected.has(folder.id)} />
-                  </button>
+                  </button>}
                   <div className="arc-auto-import-folder-name">
                     <div className="text-m arc-auto-import-ellipsis">{name}</div>
                     <div className="text-s hint arc-auto-import-ellipsis">
-                      {folder.tagIds.map((id) => tagNames.get(id) ?? 'Недоступная метка').join(', ')}
+                      {folder.tagIds.length ? folder.tagIds.map((id) => tagNames.get(id) ?? 'Недоступная метка').join(', ') : folder.path}
                     </div>
                   </div>
                   <span className="text-s hint">{status}</span>
-                  <ArcToggle pressed={folder.enabled} aria-label={`Отслеживать ${folder.path}`} disabled={busy}
+                  <ArcToggle pressed={snapshot.enabled && folder.enabled} aria-label={`Отслеживать ${folder.path}`} disabled={busy || !snapshot.enabled}
                     onPressedChange={(enabled) => void run({ type: 'edit-folders', ids: [folder.id], enabled })} />
-                  <ActionButton disabled={busy} label={`Настроить ${folder.path}`} onClick={() => setDraft(folder)}>Настроить</ActionButton>
+                  <ActionButton disabled={busy || !snapshot.enabled} label={`Настроить ${folder.path}`} onClick={() => { setError(''); setDraft(folder); }}>Настроить</ActionButton>
                 </div>
               );
             })}
           </div>
         </section>
       )}
+      {snapshot.enabled && folders.length > 0 && <QueueSection snapshot={snapshot} busy={busy} run={(action) => void run(action)} />}
     </>
   );
 }
@@ -470,13 +492,9 @@ export default function SettingsAutoImportPanel() {
     <div className="arc-settings-main__scroll">
       <div className={`arc-settings-main__content arc-ui-kit-scope arc-auto-import-settings${snapshot ? ' is-prefs-ready' : ''}`}
         data-btn-size="s">
-        <div className="arc-settings-desc-block">
-          <p className="text-m arc-settings-desc-block__text">ARC следит за выбранными папками и показывает файлы перед добавлением.</p>
-          {activeLibrary && <p className="text-s hint">Библиотека «{activeLibrary.name}»</p>}
-        </div>
         {snapshot && snapshot.libraryId === activeLibrary?.id
           ? <AutoImportSettings key={snapshot.libraryId} snapshot={snapshot} />
-          : <p className="text-s hint">{activeLibrary ? 'Загрузка настроек автоимпорта…' : 'Сначала подключите библиотеку ARC.'}</p>}
+          : <SettingsToggleRow label="Включить автоимпорт" pressed={false} disabled />}
       </div>
     </div>
   );

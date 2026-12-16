@@ -48,6 +48,7 @@ let session: Session | undefined;
 let polling: ReturnType<typeof setInterval> | undefined;
 let notifyTimer: ReturnType<typeof setTimeout> | undefined;
 let registered = false;
+const deferredReviews = new Set<string>();
 
 function notifyChanged(cardsChanged = false): void {
   if (cardsChanged) {
@@ -76,7 +77,7 @@ function isCurrent(current: Session): boolean {
 }
 
 function sessionDb(current: Session): Database.Database {
-  if (!isCurrent(current) || isMaintenanceLocked()) throw new Error('Библиотека недоступна');
+  if (!isCurrent(current) || isMaintenanceLocked()) throw new Error('Автоимпорт сейчас недоступен');
   const db = openLibraryDb(current.root);
   initAutoImportStore(db, resolveAutoImportForLibraryId(readAppPreferencesSync(), current.libraryId));
   return db;
@@ -130,7 +131,7 @@ async function folderIdentity(root: string, folderPath: string): Promise<string>
   const libraries = readLibraryRootConfigSync().libraries ?? [];
   if (!info.isDirectory() || isWithin(actualRoot, actualFolder)
     || libraries.some((library) => isWithin(library.path, actualFolder) || isWithin(library.path, folderPath))) {
-    throw new Error('Выберите папку вне хранилища библиотеки ARC');
+    throw new Error('Выберите другую папку. ARC уже использует этот путь для хранения файлов');
   }
   return JSON.stringify([pathKey(actualFolder), String(info.dev), String(info.ino), String(info.birthtimeNs)]);
 }
@@ -501,6 +502,7 @@ async function snapshot(): Promise<AutoImportSnapshot | null> {
     scanning: [...current.watches.values()].some((entry) => !!entry.scan),
     running: !!current.activeJobId,
     waitingForSpace: current.waitingForSpace,
+    reviewDeferred: deferredReviews.has(current.libraryId),
     freeBytes,
     folders: listAutoImportFolders(db).map(({ legacy: _legacy, ...folder }) => {
       const jobs = pending.get(folder.id) ?? [];
@@ -511,6 +513,7 @@ async function snapshot(): Promise<AutoImportSnapshot | null> {
         pending: jobs.length,
         pendingBytes: jobs.reduce((sum, job) => sum + job.bytes, 0),
         pendingToken: autoImportToken(jobs),
+        pendingNames: jobs.slice(0, 4).map((job) => path.basename(job.path)),
         queued: totals?.get('queued') ?? 0,
         imported: totals?.get('imported') ?? 0,
         failed: totals?.get('failed') ?? 0,
@@ -554,7 +557,7 @@ async function changeSettings(current: Session, action: AutoImportAction): Promi
       const locationChanged = existing?.path !== folderPath;
       if (locationChanged) {
         await folderIdentity(current.root, folderPath);
-        if (!isCurrent(current)) throw new Error('Активная библиотека изменилась');
+        if (!isCurrent(current)) throw new Error('Настройки изменились. Откройте их снова');
       }
       const liveDb = sessionDb(current);
       const folder: AutoImportFolder = {
@@ -653,7 +656,7 @@ async function confirmFiles(current: Session, requested: Array<{ id: string; tok
 
 async function handleAction(action: AutoImportAction): Promise<void> {
   const current = getSession();
-  if (!current || action?.libraryId !== current.libraryId) throw new Error('Активная библиотека изменилась');
+  if (!current || action?.libraryId !== current.libraryId) throw new Error('Настройки изменились. Откройте их снова');
   const db = sessionDb(current);
   switch (action.type) {
     case 'enable':
@@ -667,7 +670,11 @@ async function handleAction(action: AutoImportAction): Promise<void> {
       background(() => refreshWatchers(current, new Set(sanitizeIds(action.ids)), true));
       break;
     case 'confirm':
+      if (deferredReviews.has(current.libraryId)) throw new Error('Проверка отложена до следующего запуска ARC');
       await confirmFiles(current, action.folders);
+      break;
+    case 'defer-review':
+      deferredReviews.add(current.libraryId);
       break;
     case 'pause':
     case 'resume':

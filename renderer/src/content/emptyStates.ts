@@ -8,10 +8,6 @@ export type EmptyStateCopy = {
 };
 
 export const EMPTY_STATE_COPY = {
-  autoImportNoFolders: {
-    title: 'Папок автоимпорта пока нет',
-    subtitle: 'Добавьте папку, из которой ARC будет находить новые файлы'
-  },
   autoImportNoResults: {
     title: 'Папки не найдены',
     subtitle: 'Попробуйте другой путь или метку'

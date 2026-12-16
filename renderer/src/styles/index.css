@@ -7554,22 +7554,26 @@ html[data-theme="light"] .arc-settings-ai-model-card__actions .btn-group-ds .btn
 }
 
 .arc-auto-import-settings,
-.arc-auto-import-panel,
-.arc-auto-import-picker {
+.arc-auto-import-panel {
   display: grid;
-  gap: var(--s-2);
+  gap: var(--s-3);
 }
 
 .arc-auto-import-panel {
   border-top: 1px solid var(--surface-border-default);
-  padding-block: var(--s-2);
+  padding-block-start: var(--s-3);
 }
 
+.arc-auto-import-toolbar,
 .arc-auto-import-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--s-1);
+  gap: var(--s-2);
+}
+
+.arc-auto-import-toolbar {
+  justify-content: space-between;
 }
 
 .arc-auto-import-list {
@@ -7578,12 +7582,20 @@ html[data-theme="light"] .arc-settings-ai-model-card__actions .btn-group-ds .btn
 
 .arc-auto-import-row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) minmax(0, auto) auto auto;
-  gap: var(--s-1);
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) auto auto;
+  gap: var(--s-2);
   align-items: center;
   min-width: 0;
-  padding-block: var(--s-1);
+  padding-block: var(--s-2);
   border-bottom: 1px solid var(--surface-border-default);
+}
+
+.arc-auto-import-row:has([role='checkbox']) {
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, auto) auto auto;
+}
+
+.arc-auto-import-row--disabled {
+  opacity: 0.65;
 }
 
 .arc-auto-import-folder-name {
@@ -7602,6 +7614,38 @@ html[data-theme="light"] .arc-settings-ai-model-card__actions .btn-group-ds .btn
 
 .arc-auto-import-picker {
   margin-top: var(--s-1);
+  display: grid;
+  gap: var(--s-2);
+}
+
+.arc-auto-import-modal {
+  width: min(480px, calc(100vw - var(--s-4)));
+}
+
+.arc-auto-import-modal-body,
+.arc-auto-import-review-list {
+  display: grid;
+  gap: var(--s-3);
+}
+
+.arc-auto-import-modal-group {
+  display: grid;
+  gap: var(--s-1);
+  min-width: 0;
+}
+
+.arc-auto-import-modal-group p {
+  margin: 0;
+}
+
+.arc-auto-import-review-list {
+  max-height: 42vh;
+  overflow: auto;
+}
+
+.arc-auto-import-review-files {
+  margin: 0;
+  padding-inline-start: var(--s-2);
 }
 
 .arc-settings-block__title {

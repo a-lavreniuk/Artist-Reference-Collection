@@ -17,6 +17,7 @@ export type AutoImportFolderStatus = AutoImportFolder & {
   pending: number;
   pendingBytes: number;
   pendingToken: string;
+  pendingNames: string[];
   queued: number;
   imported: number;
   failed: number;
@@ -34,6 +35,7 @@ export type AutoImportSnapshot = {
   sourceRequests: Array<{ folderId: string; path: string; count: number; token: string }>;
   recentErrors: Array<{ path: string; message: string }>;
   waitingForSpace: boolean;
+  reviewDeferred: boolean;
 };
 
 export type AutoImportCommand =
@@ -51,6 +53,7 @@ export type AutoImportCommand =
   | { type: 'scan' | 'retry'; ids: string[] }
   | { type: 'resolve-assignments'; ids: string[]; useCurrentSettings: boolean }
   | { type: 'confirm'; folders: Array<{ id: string; token: string }> }
+  | { type: 'defer-review' }
   | { type: 'pause' | 'resume' | 'cancel' }
   | { type: 'sources'; folderId: string; path: string; token: string; action: 'keep' | 'trash' };
 
