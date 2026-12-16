@@ -7622,9 +7622,7 @@ html[data-theme="light"] .arc-settings-ai-model-card__actions .btn-group-ds .btn
   width: min(480px, calc(100vw - var(--s-4)));
 }
 
-.arc-auto-import-modal-body,
-.arc-auto-import-review-list {
-  display: grid;
+.arc-auto-import-modal-content {
   gap: var(--s-3);
 }
 
@@ -7641,6 +7639,32 @@ html[data-theme="light"] .arc-settings-ai-model-card__actions .btn-group-ds .btn
 .arc-auto-import-review-list {
   max-height: 42vh;
   overflow: auto;
+  border-block: 1px solid var(--surface-border-default);
+}
+
+.arc-auto-import-review-folder + .arc-auto-import-review-folder {
+  border-top: 1px solid var(--surface-border-default);
+}
+
+.arc-auto-import-review-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+  padding-block: var(--s-2);
+}
+
+.arc-auto-import-review-row .arc-auto-import-folder-name {
+  flex: 1;
+}
+
+.arc-auto-import-review-details {
+  padding-bottom: var(--s-2);
+}
+
+.arc-auto-import-review-details p,
+.arc-auto-import-review-note {
+  margin: 0;
 }
 
 .arc-auto-import-review-files {

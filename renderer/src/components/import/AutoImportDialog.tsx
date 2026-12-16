@@ -35,7 +35,9 @@ export default function AutoImportDialog({
               <span className="tab-icon arc-icon-close" aria-hidden="true" />
             </button>
           </header>
-          <div className="arc-modal__body arc-auto-import-modal-body">{children}</div>
+          <div className="arc-modal__body">
+            <div className="arc-modal__slot arc-auto-import-modal-content">{children}</div>
+          </div>
           <footer className="arc-modal__footer arc-modal__footer--actions-3">{actions(requestClose)}</footer>
         </FloatingModalPanel>
       )}
