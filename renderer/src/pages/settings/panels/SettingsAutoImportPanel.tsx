@@ -3,11 +3,14 @@ import type { AutoImportCommand, AutoImportFolder, AutoImportSnapshot, AutoImpor
 import { EmptyState } from '../../../components/empty-state';
 import CollectionPickerTree from '../../../components/gallery/CollectionPickerTree';
 import TagPickerPanel from '../../../components/gallery/TagPickerPanel';
+import { InfoSplitCard } from '../../../components/info-card';
 import AutoImportDialog from '../../../components/import/AutoImportDialog';
 import ArcToggle from '../../../components/settings/ArcToggle';
 import SettingsCheckboxRow from '../../../components/settings/SettingsCheckboxRow';
 import SettingsRadioRow from '../../../components/settings/SettingsRadioRow';
 import SettingsToggleRow from '../../../components/settings/SettingsToggleRow';
+import SettingsSection from '../../../components/settings/SettingsSection';
+import SettingsSeparator from '../../../components/settings/SettingsSeparator';
 import TagChipToggleWithTooltip from '../../../components/tags/TagChipToggleWithTooltip';
 import ArcCheckbox from '../../../components/ui/ArcCheckbox';
 import { EMPTY_STATE_COPY } from '../../../content/emptyStates';
@@ -376,7 +379,7 @@ function AutoImportSettings({ snapshot }: { snapshot: AutoImportSnapshot }) {
             }
             void run({ type: 'enable', enabled });
           }} />
-        {snapshot.enabled && <ActionButton primary disabled={busy} onClick={() => void pickFolder()}>Добавить папку</ActionButton>}
+        {snapshot.enabled && !folders.length && <ActionButton primary disabled={busy} onClick={() => void pickFolder()}>Добавить папку</ActionButton>}
       </div>
       {error && !draft && <p className="text-s" role="alert">{error}</p>}
       {snapshot.enabled && draft && (
@@ -399,8 +402,9 @@ function AutoImportSettings({ snapshot }: { snapshot: AutoImportSnapshot }) {
         />
       )}
       {folders.length > 0 && (
-        <section className="arc-auto-import-panel" aria-labelledby="autoImportFoldersTitle">
-          <h3 className="arc-settings-block__title" id="autoImportFoldersTitle">Папки автоимпорта</h3>
+        <>
+        <SettingsSeparator />
+        <SettingsSection title="Папки автоимпорта">
           {snapshot.enabled && (folders.length >= 8 || query) && (
           <label className="field">
             <input className="input" type="search" aria-label="Поиск папок автоимпорта" placeholder="Путь или метка"
@@ -450,7 +454,7 @@ function AutoImportSettings({ snapshot }: { snapshot: AutoImportSnapshot }) {
             </details>
           )}
           {visible.length === 0 && <EmptyState {...EMPTY_STATE_COPY.autoImportNoResults} layout="inline" />}
-          <div className="arc-auto-import-list">
+          <div className="arc-info-card-list" role="list">
             {(snapshot.enabled ? visible : folders).map((folder) => {
               const name = nameFromPath(folder.path);
               const status = !snapshot.enabled || !folder.enabled ? 'Выключена'
@@ -458,27 +462,43 @@ function AutoImportSettings({ snapshot }: { snapshot: AutoImportSnapshot }) {
                 : folder.pending ? (snapshot.reviewDeferred ? 'Отложено до перезапуска' : `Готово — ${folder.pending}`)
                 : folder.queued ? `В очереди — ${folder.queued}` : 'Отслеживается';
               return (
-                <div className={`arc-auto-import-row${!snapshot.enabled ? ' arc-auto-import-row--disabled' : ''}`} key={folder.id}>
-                  {snapshot.enabled && folders.length > 1 && <button type="button" className="arc-settings-check-row" role="checkbox"
-                    aria-label={`Выбрать ${folder.path}`} aria-checked={selected.has(folder.id)}
-                    onClick={() => setSelected((previous) => new Set(toggled([...previous], folder.id)))}>
-                    <ArcCheckbox checked={selected.has(folder.id)} />
-                  </button>}
-                  <div className="arc-auto-import-folder-name">
-                    <div className="text-m arc-auto-import-ellipsis">{name}</div>
-                    <div className="text-s hint arc-auto-import-ellipsis">
-                      {folder.tagIds.length ? folder.tagIds.map((id) => tagNames.get(id) ?? 'Недоступная метка').join(', ') : folder.path}
-                    </div>
-                  </div>
-                  <span className="text-s hint">{status}</span>
-                  <ArcToggle pressed={snapshot.enabled && folder.enabled} aria-label={`Отслеживать ${folder.path}`} disabled={busy || !snapshot.enabled}
-                    onPressedChange={(enabled) => void run({ type: 'edit-folders', ids: [folder.id], enabled })} />
-                  <ActionButton disabled={busy || !snapshot.enabled} label={`Настроить ${folder.path}`} onClick={() => { setError(''); setDraft(folder); }}>Настроить</ActionButton>
+                <div role="listitem" key={folder.id}>
+                  <InfoSplitCard
+                    compact
+                    title={name}
+                    description={<span className="arc-auto-import-path">{folder.path}</span>}
+                    disabled={!snapshot.enabled}
+                    highlighted={snapshot.enabled && selected.has(folder.id)}
+                    headerAside={<ArcToggle pressed={snapshot.enabled && folder.enabled}
+                      aria-label={`Отслеживать ${folder.path}`} disabled={busy || !snapshot.enabled}
+                      onPressedChange={(enabled) => void run({ type: 'edit-folders', ids: [folder.id], enabled })} />}
+                    chips={<>
+                      <span className="chip">{status}</span>
+                      {folder.tagIds.map((id) => <span className="chip" key={id}>{tagNames.get(id) ?? 'Недоступная метка'}</span>)}
+                    </>}
+                    actions={<>
+                      {snapshot.enabled && folders.length > 1 && <button type="button" className="arc-settings-check-row" role="checkbox"
+                        aria-label={`Выбрать ${folder.path}`} aria-checked={selected.has(folder.id)}
+                        onClick={() => setSelected((previous) => new Set(toggled([...previous], folder.id)))}>
+                        <ArcCheckbox checked={selected.has(folder.id)} />
+                      </button>}
+                      <button type="button" className="btn btn-outline btn-ds" disabled={busy || !snapshot.enabled}
+                        aria-label={`Изменить ${folder.path}`} onClick={() => { setError(''); setDraft(folder); }}>
+                        <span className="btn-ds__value">Изменить</span>
+                      </button>
+                    </>}
+                  />
                 </div>
               );
             })}
           </div>
-        </section>
+          {snapshot.enabled && (
+            <div className="arc-settings-action-row">
+              <ActionButton primary disabled={busy} onClick={() => void pickFolder()}>Добавить папку</ActionButton>
+            </div>
+          )}
+        </SettingsSection>
+        </>
       )}
       {snapshot.enabled && folders.length > 0 && <QueueSection snapshot={snapshot} busy={busy} run={(action) => void run(action)} />}
     </>
@@ -491,7 +511,7 @@ export default function SettingsAutoImportPanel() {
   return (
     <div className="arc-settings-main__scroll">
       <div className={`arc-settings-main__content arc-ui-kit-scope arc-auto-import-settings${snapshot ? ' is-prefs-ready' : ''}`}
-        data-btn-size="s">
+        data-btn-size="m">
         {snapshot && snapshot.libraryId === activeLibrary?.id
           ? <AutoImportSettings key={snapshot.libraryId} snapshot={snapshot} />
           : <SettingsToggleRow label="Включить автоимпорт" pressed={false} disabled />}

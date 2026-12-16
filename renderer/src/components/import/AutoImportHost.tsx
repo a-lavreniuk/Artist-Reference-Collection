@@ -3,6 +3,7 @@ import type { AutoImportSnapshot } from '@arc-main-shared/autoImport';
 import { refreshAutoImportSnapshot, useAutoImportSnapshot, useAutoImportSubscription } from '../../hooks/useAutoImportSnapshot';
 import { ARC_CARDS_CHANGED_EVENT } from '../../services/db';
 import { formatBytes } from '../../utils/formatBytes';
+import { InfoSplitCard } from '../info-card';
 import ArcCheckbox from '../ui/ArcCheckbox';
 import AutoImportDialog from './AutoImportDialog';
 
@@ -73,7 +74,7 @@ function ImportReview({ snapshot }: { snapshot: AutoImportSnapshot }) {
       <p className="arc-modal__slot-text" aria-live="polite">
         К добавлению: {count} · {formatBytes(bytes)}
       </p>
-      <div className="arc-auto-import-review-list">
+      <div className="arc-info-card-list arc-auto-import-review-list">
         {folders.map((folder) => {
           const parts = folder.path.split(/[\\/]/).filter(Boolean);
           const name = parts[parts.length - 1] ?? folder.path;
@@ -81,28 +82,28 @@ function ImportReview({ snapshot }: { snapshot: AutoImportSnapshot }) {
           const open = expanded.includes(folder.id);
           const detailsId = `auto-import-files-${folder.id}`;
           return (
-            <section className="arc-auto-import-review-folder" key={folder.id}>
-              <div className="arc-auto-import-review-row">
-                {folders.length > 1 && (
+            <InfoSplitCard key={folder.id} compact title={name}
+              headerAside={folders.length > 1 ? (
                   <button type="button" className="arc-settings-check-row" role="checkbox"
                     aria-label={`Добавить файлы из ${folder.path}`} aria-checked={checked} disabled={busy}
                     onClick={() => setExcluded((previous) =>
                       checked ? [...previous, folder.id] : previous.filter((id) => id !== folder.id))}>
                     <ArcCheckbox checked={checked} />
                   </button>
-                )}
-                <div className="arc-auto-import-folder-name">
-                  <div className="text-m arc-auto-import-ellipsis">{name}</div>
-                  <div className="text-s hint">Файлов: {folder.pending} · {formatBytes(folder.pendingBytes)}</div>
-                </div>
+                ) : undefined}
+              chips={<>
+                <span className="chip">Файлов: {folder.pending}</span>
+                <span className="chip">{formatBytes(folder.pendingBytes)}</span>
+              </>}
+              actions={
                 <button type="button" className="btn btn-ghost btn-ds btn-s" aria-expanded={open}
-                  aria-controls={detailsId} aria-label={`Файлы в папке ${name}`}
+                  aria-controls={open ? detailsId : undefined} aria-label={`Файлы в папке ${name}`}
                   onClick={() => setExpanded((previous) =>
                     open ? previous.filter((id) => id !== folder.id) : [...previous, folder.id])}>
                   <span className="btn-ds__value">{open ? 'Свернуть' : 'Файлы'}</span>
                 </button>
-              </div>
-              <div id={detailsId} hidden={!open} className="arc-auto-import-review-details">
+              }
+              mid={open ? <div id={detailsId} className="arc-auto-import-review-details">
                 <p className="text-s hint arc-auto-import-path">{folder.path}</p>
                 <ul className="arc-auto-import-review-files text-s">
                   {folder.pendingNames.map((file) => <li className="arc-auto-import-path" key={file}>{file}</li>)}
@@ -110,8 +111,8 @@ function ImportReview({ snapshot }: { snapshot: AutoImportSnapshot }) {
                 {folder.pending > folder.pendingNames.length && (
                   <p className="text-s hint">Ещё {folder.pending - folder.pendingNames.length}</p>
                 )}
-              </div>
-            </section>
+              </div> : undefined}
+            />
           );
         })}
       </div>
