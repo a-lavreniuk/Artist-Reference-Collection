@@ -573,13 +573,11 @@ declare global {
       replaceCardOriginal?: (cardId: string, sourceAbs: string) => Promise<void>;
       mergeDuplicateCards?: (primaryId: string, secondaryId: string, libraryId?: string) => Promise<void>;
       autoImportRescan?: () => Promise<{ ok: true }>;
-      onAutoImportProgress?: (cb: (p: { current: number; total: number; message?: string }) => void) => () => void;
-      onAutoImportBatchDone?: (
-        cb: (p: { imported: number; total: number; sourcePaths: string[] }) => void
-      ) => () => void;
-      onAutoImportFinished?: (
-        cb: (p: { imported: number; attempted: number; sourcePaths: string[] }) => void
-      ) => () => void;
+      autoImportSnapshot?: () => Promise<import('@arc-main-shared/autoImport').AutoImportSnapshot | null>;
+      autoImportAction?: (action: import('@arc-main-shared/autoImport').AutoImportAction) =>
+        Promise<{ ok: true } | { ok: false; error: string }>;
+      onAutoImportChanged?: (cb: () => void) => () => void;
+      onAutoImportCardsChanged?: (cb: () => void) => () => void;
       onUpdateAvailable: (cb: (detail: { version: string; releaseDate: string | null }) => void) => () => void;
       onUpdateNotAvailable?: (cb: () => void) => () => void;
       onUpdateDownloadProgress?: (cb: (detail: { percent: number }) => void) => () => void;

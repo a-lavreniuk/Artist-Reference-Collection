@@ -1,118 +1,44 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
+import { useLocation } from 'react-router-dom';
+import { useAutoImportSnapshot, useAutoImportSubscription } from '../../hooks/useAutoImportSnapshot';
 import { ARC_CARDS_CHANGED_EVENT } from '../../services/db';
-import { getAutoImportSourceFilesAction } from '../../import/importDefaults';
-import {
-  dismissAppNotification,
-  showAppNotification
-} from '../../services/notificationService';
-import SourceFilesModal from './SourceFilesModal';
+import { dismissAppNotification, showAppNotification } from '../../services/notificationService';
 
-const AUTO_IMPORT_PROGRESS_ID = 'arc-auto-import-progress';
-
-function formatImportedMessage(imported: number, attempted: number): string {
-  if (imported <= 0) return '';
-  const word = imported === 1 ? 'файл' : imported < 5 ? 'файла' : 'файлов';
-  if (attempted > imported) {
-    return `Автоимпорт: добавлено ${imported} из ${attempted}`;
-  }
-  return imported === 1 ? 'Автоимпорт: добавлен 1 файл' : `Автоимпорт: добавлено ${imported} ${word}`;
-}
+const REVIEW_NOTIFICATION_ID = 'arc-auto-import-review';
+const SETTINGS_PATH = '/settings/auto-import';
 
 export default function AutoImportHost({ children }: { children: ReactNode }) {
-  const [sourceModalPaths, setSourceModalPaths] = useState<string[] | null>(null);
-  const pendingSourcePathsRef = useRef<string[]>([]);
+  useAutoImportSubscription();
+  const snapshot = useAutoImportSnapshot();
+  const { pathname } = useLocation();
+  const pending = snapshot?.enabled
+    ? snapshot.folders.reduce((sum, folder) => sum + (folder.enabled && folder.available ? folder.pending : 0), 0)
+    : 0;
+  const sourceCount = snapshot?.sourceRequests.reduce((sum, request) => sum + request.count, 0) ?? 0;
+  const pausedForSpace = snapshot?.waitingForSpace ?? false;
 
-  const handleSourcePaths = useCallback(async (sourcePaths: string[]) => {
-    if (!sourcePaths.length) return;
-    const sourceAction = getAutoImportSourceFilesAction();
-    if (sourceAction === 'ask') {
-      setSourceModalPaths(sourcePaths);
-    } else if (sourceAction === 'trash' && window.arc) {
-      for (const abs of sourcePaths) {
-        await window.arc.trashPath(abs);
-      }
-    }
-  }, []);
+  useEffect(() => window.arc?.onAutoImportCardsChanged?.(() => {
+    window.dispatchEvent(new Event(ARC_CARDS_CHANGED_EVENT));
+  }), []);
 
   useEffect(() => {
-    if (!window.arc?.onAutoImportProgress) return undefined;
-    return window.arc.onAutoImportProgress((p) => {
-      const msg = p.message ?? `Автоимпорт: добавлено ${p.current} из ${p.total}`;
-      showAppNotification({
-        id: AUTO_IMPORT_PROGRESS_ID,
-        message: msg,
-        variant: 'info',
-        autoDismissMs: 0,
-        withSound: false,
-        prefKey: 'notifyAutoImport'
-      });
-    });
-  }, []);
-
-  useEffect(() => {
-    if (!window.arc?.onAutoImportBatchDone) return undefined;
-    return window.arc.onAutoImportBatchDone((p) => {
-      if (p.sourcePaths.length > 0) {
-        pendingSourcePathsRef.current.push(...p.sourcePaths);
-      }
-    });
-  }, []);
-
-  useEffect(() => {
-    if (!window.arc?.onAutoImportFinished) return undefined;
-    return window.arc.onAutoImportFinished((p) => {
-      dismissAppNotification(AUTO_IMPORT_PROGRESS_ID);
-
-      const sourcePaths = pendingSourcePathsRef.current;
-      pendingSourcePathsRef.current = [];
-
-      if (p.imported > 0) {
-        const n = p.imported;
-        const word = n === 1 ? 'файл' : n < 5 ? 'файла' : 'файлов';
-        void window.arc?.appendHistoryLine?.(`Автоимпорт ${n} ${word}`);
-        window.dispatchEvent(new Event(ARC_CARDS_CHANGED_EVENT));
-
-        const message = formatImportedMessage(p.imported, p.attempted);
-        if (message) {
-          showAppNotification({
-            message,
-            variant: 'success',
-            prefKey: 'notifyAutoImport'
-          });
-        }
-      }
-
-      if (sourcePaths.length > 0) {
-        void handleSourcePaths(sourcePaths);
-      }
-    });
-  }, [handleSourcePaths]);
-
-  const closeSourceModal = () => {
-    setSourceModalPaths(null);
-  };
-
-  const trashSources = async () => {
-    if (!window.arc || !sourceModalPaths?.length) {
-      closeSourceModal();
+    if (pathname === SETTINGS_PATH || (!pending && !sourceCount && !pausedForSpace)) {
+      dismissAppNotification(REVIEW_NOTIFICATION_ID);
       return;
     }
-    for (const abs of sourceModalPaths) {
-      await window.arc.trashPath(abs);
-    }
-    closeSourceModal();
-  };
+    const message = pausedForSpace
+      ? 'Автоимпорт приостановлен. Освободите место в библиотеке'
+      : pending ? `Автоимпорт: готово к добавлению — ${pending}` : `Автоимпорт: исходников для проверки — ${sourceCount}`;
+    showAppNotification({
+      id: REVIEW_NOTIFICATION_ID,
+      message,
+      variant: 'info',
+      prefKey: 'notifyAutoImport',
+      navigateTo: SETTINGS_PATH,
+      autoDismissMs: 0,
+      withSound: false
+    });
+  }, [pathname, pending, sourceCount, pausedForSpace]);
 
-  return (
-    <>
-      {children}
-      {sourceModalPaths && sourceModalPaths.length > 0 ? (
-        <SourceFilesModal
-          fileCount={sourceModalPaths.length}
-          onKeep={closeSourceModal}
-          onTrashSources={() => void trashSources()}
-        />
-      ) : null}
-    </>
-  );
+  return children;
 }

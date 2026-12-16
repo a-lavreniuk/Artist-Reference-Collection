@@ -1,356 +1,737 @@
-import { BrowserWindow, ipcMain } from 'electron';
-import fs from 'fs';
-import { readdir, stat } from 'fs/promises';
-import path from 'path';
-
+import { randomUUID } from 'node:crypto';
+import { watch, type FSWatcher } from 'node:fs';
+import { lstat, readdir, realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
+import type Database from 'better-sqlite3';
+import { BrowserWindow, ipcMain, shell } from 'electron';
 import { readAppPreferencesSync, resolveAutoImportForLibraryId } from './appPreferences';
 import { isVideoExt } from './ffmpeg';
+import { appendHistory } from './libraryHistory';
 import { readLibraryRootSync } from './libraryRootConfig';
 import { getActiveLibraryEntry, readLibraryRootConfigSync } from './librarySessionSnapshot';
 import { isMaintenanceLocked } from './maintenanceLock';
-import { allowMediaStagingPaths } from './media/mediaStagingTokens';
-import { ensureLibraryReady, importMediaFile } from './storage/libraryStorage';
+import type { AutoImportAction, AutoImportAssignment, AutoImportFolder, AutoImportSnapshot } from './shared/autoImport';
+import {
+  autoImportAssignment, autoImportSettings, autoImportToken, forgetAutoImportLocation,
+  initAutoImportStore, listAutoImportFolders, observedAutoImportFiles, reconcileAutoImportFiles,
+  saveAutoImportFolder, type AutoImportFile, type AutoImportJob
+} from './storage/autoImportStore';
+import { openLibraryDb } from './storage/db';
+import { assertEnoughDiskSpace, volumeFreeBytes } from './storage/diskSpace';
+import { importMediaFile } from './storage/libraryStorage';
+import { filterVisibleTagIds } from './storage/tagCatalog';
 
-const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.webp', '.bmp']);
-const DEBOUNCE_MS = 2000;
-const STABLE_CHECK_MS = 2000;
+const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.bmp', '.gif']);
+const STABLE_MS = 2_000;
+const RETRY_POLL_MS = 8_000;
+const AUDIT_MS = 60_000;
 
-let watcher: fs.FSWatcher | null = null;
-let watchFolderPath: string | null = null;
-let importQueue: string[] = [];
-let processing = false;
-let ipcRegistered = false;
-let pendingRestart = false;
+type FolderWatch = {
+  available: boolean | null;
+  watcher?: FSWatcher;
+  timer?: ReturnType<typeof setTimeout>;
+  scan?: Promise<void>;
+  scannedAt: number;
+  identity?: string;
+};
+type Session = {
+  root: string;
+  libraryId: string;
+  watches: Map<string, FolderWatch>;
+  activeJobId?: string;
+  worker?: Promise<void>;
+  cleanup: boolean;
+  waitingForSpace: boolean;
+};
 
-const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
-const pendingStableChecks = new Map<string, { size: number; timer: ReturnType<typeof setTimeout> }>();
+let session: Session | undefined;
+let polling: ReturnType<typeof setInterval> | undefined;
+let notifyTimer: ReturnType<typeof setTimeout> | undefined;
+let registered = false;
 
-function activeAutoImportSettings() {
-  const prefs = readAppPreferencesSync();
-  const active = getActiveLibraryEntry(readLibraryRootConfigSync());
-  return resolveAutoImportForLibraryId(prefs, active?.id ?? null);
-}
-
-function pathQueueKey(absPath: string): string {
-  return process.platform === 'win32' ? path.resolve(absPath).toLowerCase() : path.resolve(absPath);
-}
-
-function isImportableFile(filePath: string): boolean {
-  const ext = path.extname(filePath).toLowerCase();
-  if (ext === '.gif') return true;
-  return IMAGE_EXT.has(ext) || isVideoExt(ext);
-}
-
-function isDirectChildOfWatchRoot(absPath: string): boolean {
-  if (!watchFolderPath) return false;
-  return path.resolve(path.dirname(absPath)) === path.resolve(watchFolderPath);
-}
-
-function broadcastProgress(payload: { current: number; total: number; message?: string }): void {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) {
-      win.webContents.send('arc:auto-import-progress', payload);
+function notifyChanged(cardsChanged = false): void {
+  if (cardsChanged) {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) window.webContents.send('arc:auto-import-cards-changed');
     }
   }
+  if (notifyTimer) return;
+  notifyTimer = setTimeout(() => {
+    notifyTimer = undefined;
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) window.webContents.send('arc:auto-import-changed');
+    }
+  }, 125);
 }
 
-function broadcastBatchDone(payload: { imported: number; total: number; sourcePaths: string[] }): void {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) {
-      win.webContents.send('arc:auto-import-batch-done', payload);
+function activeContext() {
+  const root = readLibraryRootSync();
+  const libraryId = getActiveLibraryEntry(readLibraryRootConfigSync())?.id;
+  return root && libraryId ? { root, libraryId } : null;
+}
+
+function isCurrent(current: Session): boolean {
+  const active = activeContext();
+  return session === current && active?.root === current.root && active.libraryId === current.libraryId;
+}
+
+function sessionDb(current: Session): Database.Database {
+  if (!isCurrent(current) || isMaintenanceLocked()) throw new Error('Библиотека недоступна');
+  const db = openLibraryDb(current.root);
+  initAutoImportStore(db, resolveAutoImportForLibraryId(readAppPreferencesSync(), current.libraryId));
+  return db;
+}
+
+function getSession(): Session | undefined {
+  const active = activeContext();
+  if (session?.libraryId !== active?.libraryId || session?.root !== active?.root) {
+    stopAutoImportWatcher();
+    if (active) {
+      session = { ...active, watches: new Map(), cleanup: false, waitingForSpace: false };
+      polling = setInterval(() => background(() => refreshWatchers(session)), RETRY_POLL_MS);
+      polling.unref();
     }
   }
+  return session;
 }
 
-function broadcastFinished(payload: { imported: number; attempted: number; sourcePaths: string[] }): void {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) {
-      win.webContents.send('arc:auto-import-finished', payload);
-    }
-  }
-}
-
-function clearDebounce(): void {
-  for (const timer of debounceTimers.values()) clearTimeout(timer);
-  debounceTimers.clear();
-  for (const entry of pendingStableChecks.values()) clearTimeout(entry.timer);
-  pendingStableChecks.clear();
-}
-
-function stopWatcherInternal(): void {
-  clearDebounce();
-  if (watcher) {
-    try {
-      watcher.close();
-    } catch {
-      /* ignore */
-    }
-    watcher = null;
-  }
-  watchFolderPath = null;
-}
-
-export function stopAutoImportWatcher(): void {
-  stopWatcherInternal();
-  importQueue = [];
-  processing = false;
-  pendingRestart = false;
-}
-
-async function listImportableFilesInRoot(folderPath: string): Promise<string[]> {
-  const out: string[] = [];
-  try {
-    const entries = await readdir(folderPath, { withFileTypes: true });
-    for (const ent of entries) {
-      if (ent.isDirectory()) continue;
-      const abs = path.join(folderPath, ent.name);
-      if (isImportableFile(abs)) out.push(abs);
-    }
-  } catch {
-    /* ignore unreadable folder */
-  }
-  return out;
-}
-
-function enqueueUnique(absPath: string): void {
-  const normalized = path.resolve(absPath);
-  const key = pathQueueKey(normalized);
-  if (importQueue.some((queued) => pathQueueKey(queued) === key)) return;
-  importQueue.push(normalized);
-}
-
-function scheduleFileForImport(absPath: string): void {
-  const normalized = path.resolve(absPath);
-  if (!isDirectChildOfWatchRoot(normalized) || !isImportableFile(normalized)) return;
-
-  const existing = debounceTimers.get(normalized);
-  if (existing) clearTimeout(existing);
-
-  debounceTimers.set(
-    normalized,
-    setTimeout(() => {
-      debounceTimers.delete(normalized);
-      void checkStableAndEnqueue(normalized);
-    }, DEBOUNCE_MS)
-  );
-}
-
-async function checkStableAndEnqueue(absPath: string): Promise<void> {
-  let size: number;
-  try {
-    const st = await stat(absPath);
-    if (!st.isFile()) return;
-    size = st.size;
-  } catch {
-    return;
-  }
-
-  const prev = pendingStableChecks.get(absPath);
-  if (prev) clearTimeout(prev.timer);
-
-  pendingStableChecks.set(absPath, {
-    size,
-    timer: setTimeout(() => {
-      void (async () => {
-        try {
-          const st = await stat(absPath);
-          const entry = pendingStableChecks.get(absPath);
-          if (!entry || !st.isFile() || st.size !== entry.size) {
-            pendingStableChecks.delete(absPath);
-            scheduleFileForImport(absPath);
-            return;
-          }
-          pendingStableChecks.delete(absPath);
-          enqueueUnique(absPath);
-          void processQueue();
-        } catch {
-          pendingStableChecks.delete(absPath);
-        }
-      })();
-    }, STABLE_CHECK_MS)
+function background(operation: () => void | Promise<void>): void {
+  void Promise.resolve().then(operation).catch((error: unknown) => {
+    console.error('Auto-import:', error);
   });
 }
 
-async function processQueue(): Promise<void> {
-  if (processing || isMaintenanceLocked()) return;
+function closeWatch(entry: FolderWatch): void {
+  entry.watcher?.close();
+  if (entry.timer) clearTimeout(entry.timer);
+}
 
-  const auto = activeAutoImportSettings();
-  if (!auto.enabled) return;
+export function stopAutoImportWatcher(): void {
+  if (polling) clearInterval(polling);
+  polling = undefined;
+  for (const entry of session?.watches.values() ?? []) closeWatch(entry);
+  session = undefined;
+}
 
-  const libraryRoot = readLibraryRootSync();
-  if (!libraryRoot) return;
+function pathKey(filePath: string): string {
+  const normalized = path.resolve(filePath);
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
 
-  processing = true;
+function isWithin(parent: string, child: string): boolean {
+  const relative = path.relative(pathKey(parent), pathKey(child));
+  return !relative || (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative));
+}
 
-  let sessionImported = 0;
-  let sessionAttempted = 0;
-  const sessionSuccessPaths: string[] = [];
+async function folderIdentity(root: string, folderPath: string): Promise<string> {
+  const [actualRoot, actualFolder, info] = await Promise.all([
+    realpath(root), realpath(folderPath), stat(folderPath, { bigint: true })
+  ]);
+  const libraries = readLibraryRootConfigSync().libraries ?? [];
+  if (!info.isDirectory() || isWithin(actualRoot, actualFolder)
+    || libraries.some((library) => isWithin(library.path, actualFolder) || isWithin(library.path, folderPath))) {
+    throw new Error('Выберите папку вне хранилища библиотеки ARC');
+  }
+  return JSON.stringify([pathKey(actualFolder), String(info.dev), String(info.ino), String(info.birthtimeNs)]);
+}
 
+async function readFileInstance(filePath: string, identity: string, stableOnly = false): Promise<AutoImportFile | null> {
+  const info = await lstat(filePath, { bigint: true });
+  if (!info.isFile()) return null;
+  const now = Date.now();
+  const modified = Number(info.mtimeMs);
+  const lastChange = Math.max(Number(info.ctimeMs), modified <= now ? modified : 0);
+  if (stableOnly && now - lastChange < STABLE_MS) return null;
+  return {
+    path: filePath,
+    bytes: Number(info.size),
+    signature: JSON.stringify([
+      identity, String(info.dev), String(info.ino), String(info.birthtimeNs),
+      String(info.size), String(info.mtimeNs), String(info.ctimeNs)
+    ])
+  };
+}
+
+async function assertSameFile(current: Session, job: AutoImportJob): Promise<void> {
+  if (!isCurrent(current) || isMaintenanceLocked() || pathKey(path.dirname(job.path)) !== pathKey(job.folder_path)) {
+    throw new Error('Источник автоимпорта больше недоступен');
+  }
+  const actual = await readFileInstance(job.path, await folderIdentity(current.root, job.folder_path));
+  if (actual?.signature !== job.signature) throw new Error('Исходник изменился после подтверждения');
+}
+
+function scheduleScan(current: Session, id: string, entry: FolderWatch): void {
+  if (entry.timer) clearTimeout(entry.timer);
+  entry.timer = setTimeout(() => {
+    entry.timer = undefined;
+    background(() => refreshWatchers(current, new Set([id])));
+  }, STABLE_MS);
+}
+
+async function scanFolder(
+  current: Session,
+  folder: AutoImportFolder & { legacy: boolean },
+  entry: FolderWatch,
+  retryCancelled: boolean
+): Promise<void> {
+  let identity: string;
+  let files;
   try {
-    await ensureLibraryReady(libraryRoot);
-
-    while (importQueue.length > 0) {
-      if (isMaintenanceLocked() || !activeAutoImportSettings().enabled) break;
-
-      const batch: string[] = [];
-      while (importQueue.length > 0) {
-        batch.push(importQueue.shift()!);
-      }
-      if (!batch.length) break;
-
-      const total = batch.length;
-      const batchSuccessPaths: string[] = [];
-      const batchImportedIds: string[] = [];
-
-      for (let i = 0; i < batch.length; i++) {
-        sessionAttempted += 1;
-        broadcastProgress({
-          current: i,
-          total,
-          message: `Автоимпорт: добавлено ${i} из ${total}`
-        });
-        const filePath = batch[i]!;
-        const { isExactDuplicateIncomingFile } = await import('./duplicateScanService');
-        if (await isExactDuplicateIncomingFile(libraryRoot, filePath)) {
-          broadcastProgress({
-            current: i + 1,
-            total,
-            message: `Автоимпорт: добавлено ${i + 1} из ${total}`
-          });
-          continue;
-        }
-        const result = await importMediaFile(libraryRoot, filePath);
-        if (result.ok) {
-          batchSuccessPaths.push(batch[i]);
-          batchImportedIds.push(result.row.id);
-          sessionSuccessPaths.push(batch[i]);
-          sessionImported += 1;
-        }
-        broadcastProgress({
-          current: i + 1,
-          total,
-          message: `Автоимпорт: добавлено ${i + 1} из ${total}`
-        });
-      }
-
-      broadcastBatchDone({
-        imported: batchSuccessPaths.length,
-        total,
-        sourcePaths: batchSuccessPaths
+    identity = await folderIdentity(current.root, folder.path);
+    files = await readdir(folder.path, { withFileTypes: true });
+  } catch {
+    entry.watcher?.close();
+    entry.watcher = undefined;
+    entry.available = false;
+    return;
+  }
+  if (!isCurrent(current) || current.watches.get(folder.id) !== entry || isMaintenanceLocked()) return;
+  entry.available = true;
+  if (entry.identity !== identity) {
+    entry.watcher?.close();
+    entry.watcher = undefined;
+    entry.identity = identity;
+  }
+  if (!entry.watcher) {
+    try {
+      const watcher = watch(folder.path, () => scheduleScan(current, folder.id, entry));
+      entry.watcher = watcher;
+      watcher.on('error', () => {
+        watcher.close();
+        if (entry.watcher === watcher) entry.watcher = undefined;
       });
+    } catch { /* The periodic scan also covers folders without native watch support. */ }
+  }
 
-      if (batchSuccessPaths.length > 0) {
-        allowMediaStagingPaths(batchSuccessPaths);
+  const present = new Set<string>();
+  const ready: Array<AutoImportFile & { alreadyImported?: boolean }> = [];
+  const previous = folder.legacy
+    ? new Map(observedAutoImportFiles(sessionDb(current), folder.id).map((job) => [job.path, job.signature]))
+    : null;
+  let settling = false;
+  for (const file of files) {
+    if (!file.isFile()) continue;
+    const ext = path.extname(file.name).toLowerCase();
+    if (!IMAGE_EXTENSIONS.has(ext) && !isVideoExt(ext)) continue;
+    const absolute = path.join(folder.path, file.name);
+    present.add(absolute);
+    const instance = await readFileInstance(absolute, identity, true).catch(() => undefined);
+    if (!isCurrent(current) || current.watches.get(folder.id) !== entry || isMaintenanceLocked()) return;
+    if (instance === null) {
+      settling = true;
+      continue;
+    }
+    if (!instance?.bytes) continue;
+    if (previous && previous.get(absolute) !== instance.signature) {
+      const { isExactDuplicateIncomingFile } = await import('./duplicateScanService');
+      if (!isCurrent(current) || isMaintenanceLocked()) return;
+      ready.push({ ...instance, alreadyImported: await isExactDuplicateIncomingFile(current.root, absolute) });
+    } else {
+      ready.push(instance);
+    }
+  }
+  const finalIdentity = await folderIdentity(current.root, folder.path).catch(() => null);
+  if (!isCurrent(current) || current.watches.get(folder.id) !== entry || identity !== finalIdentity || isMaintenanceLocked()) return;
+  const db = sessionDb(current);
+  const latest = listAutoImportFolders(db).find(({ id }) => id === folder.id);
+  if (!latest || !latest.enabled || latest.path !== folder.path || !autoImportSettings(db).enabled) return;
+  reconcileAutoImportFiles(db, folder, present, ready);
+  if (retryCancelled) {
+    const available = new Map(ready.map((file) => [file.path, file.signature]));
+    const unlock = db.prepare("UPDATE auto_import_jobs SET state = 'pending', assignment = NULL WHERE id = ?");
+    db.transaction(() => {
+      for (const job of observedAutoImportFiles(db, folder.id)) {
+        if (job.state === 'cancelled' && available.get(job.path) === job.signature) unlock.run(job.id);
+      }
+    })();
+  }
+  if (folder.legacy && !settling) db.prepare('UPDATE auto_import_folders SET legacy = 0 WHERE id = ?').run(folder.id);
+  entry.scannedAt = Date.now();
+  if (settling) scheduleScan(current, folder.id, entry);
+}
+
+async function refreshWatchers(current: Session | undefined, scanIds?: ReadonlySet<string>, retryCancelled = false): Promise<void> {
+  if (!current || !isCurrent(current) || isMaintenanceLocked()) return;
+  const db = sessionDb(current);
+  const activeFolders = autoImportSettings(db).enabled ? listAutoImportFolders(db).filter((folder) => folder.enabled) : [];
+  const ids = new Set(activeFolders.map(({ id }) => id));
+  for (const [id, entry] of current.watches) {
+    if (ids.has(id)) continue;
+    closeWatch(entry);
+    current.watches.delete(id);
+  }
+
+  const tasks: Array<() => Promise<void>> = [];
+  for (const folder of activeFolders) {
+    const entry = current.watches.get(folder.id) ?? { available: null, scannedAt: 0 };
+    current.watches.set(folder.id, entry);
+    if (scanIds && !scanIds.has(folder.id)) continue;
+    tasks.push(async () => {
+      if (!scanIds && entry.watcher && Date.now() - entry.scannedAt < AUDIT_MS) {
+        const identity = await folderIdentity(current.root, folder.path).catch(() => null);
+        if (identity === entry.identity) return;
+      }
+      if (!isCurrent(current) || current.watches.get(folder.id) !== entry || isMaintenanceLocked()) return;
+      if (entry.scan) {
+        if (!retryCancelled) return entry.scan;
+        await entry.scan;
+      }
+      entry.scan = scanFolder(current, folder, entry, retryCancelled).finally(() => {
+        entry.scan = undefined;
+        notifyChanged();
+      });
+      return entry.scan;
+    });
+  }
+  notifyChanged();
+  for (let offset = 0; offset < tasks.length; offset += 8) {
+    await Promise.all(tasks.slice(offset, offset + 8).map((task) => task()));
+  }
+  startWorker(current);
+}
+
+function validAssignment(db: Database.Database, current: Session, assignment: AutoImportAssignment): AutoImportAssignment {
+  const tagIds = filterVisibleTagIds(assignment.tagIds, current.libraryId);
+  const collectionExists = db.prepare('SELECT 1 FROM collections WHERE id = ?');
+  return { ...assignment, tagIds, collectionIds: assignment.collectionIds.filter((id) => collectionExists.get(id)) };
+}
+
+function assignmentChanged(before: AutoImportAssignment, after: AutoImportAssignment): boolean {
+  return before.tagIds.length !== after.tagIds.length || before.collectionIds.length !== after.collectionIds.length;
+}
+
+async function processSources(current: Session, jobs: AutoImportJob[]): Promise<void> {
+  for (const job of jobs) {
+    if (!isCurrent(current) || isMaintenanceLocked()) return;
+    let error: string | null = null;
+    try {
+      await assertSameFile(current, job);
+      const signature = JSON.parse(job.signature) as string[];
+      if (signature[1] === '0' || signature[2] === '0') throw new Error('Не удалось подтвердить экземпляр файла');
+      await shell.trashItem(job.path);
+    } catch (reason) {
+      error = reason instanceof Error ? reason.message : String(reason);
+    }
+    if (!isCurrent(current) || isMaintenanceLocked()) return;
+    sessionDb(current).prepare('UPDATE auto_import_jobs SET source_state = ?, error = ? WHERE id = ?')
+      .run(error ? 'error' : 'done', error, job.id);
+    notifyChanged();
+  }
+}
+
+async function runWorker(current: Session): Promise<void> {
+  const imported: string[] = [];
+  try {
+    while (isCurrent(current) && !isMaintenanceLocked()) {
+      const db = sessionDb(current);
+      const settings = autoImportSettings(db);
+      if (!settings.enabled || settings.paused || current.waitingForSpace) return;
+      const available = new Set(listAutoImportFolders(db)
+        .filter((folder) => folder.enabled && current.watches.get(folder.id)?.available)
+        .map(({ id }) => id));
+      if (!available.size) return;
+      const slots = [...available].map(() => '?').join(',');
+      const job = db.prepare(`SELECT * FROM auto_import_jobs WHERE state = 'queued'
+        AND folder_id IN (${slots}) ORDER BY rowid LIMIT 1`).get(...available) as AutoImportJob | undefined;
+      if (!job) return;
+      current.activeJobId = job.id;
+      const assignment = JSON.parse(job.assignment!) as AutoImportAssignment;
+      if (assignmentChanged(assignment, validAssignment(db, current, assignment))) {
+        db.prepare("UPDATE auto_import_jobs SET state = 'blocked', error = ? WHERE id = ?")
+          .run('Метка или коллекция стала недоступна', job.id);
+        continue;
       }
 
-      if (batchImportedIds.length > 0) {
-        const { queueCardsForIndexing } = await import('./ipcAi');
-        void queueCardsForIndexing(batchImportedIds);
+      try {
+        await assertEnoughDiskSpace(current.root, job.bytes);
+      } catch {
+        current.waitingForSpace = true;
+        return;
       }
+      if (!isCurrent(current) || isMaintenanceLocked()) return;
+
+      try {
+        await assertSameFile(current, job);
+      } catch {
+        // A missing volume keeps its queued items. A replacement must be confirmed again.
+        const identity = await folderIdentity(current.root, job.folder_path).catch(() => null);
+        if (!isCurrent(current) || isMaintenanceLocked()) return;
+        const entry = current.watches.get(job.folder_id);
+        if (identity) {
+          sessionDb(current).prepare("UPDATE auto_import_jobs SET state = 'obsolete' WHERE id = ?").run(job.id);
+          if (entry) scheduleScan(current, job.folder_id, entry);
+        } else if (entry) {
+          closeWatch(entry);
+          entry.watcher = undefined;
+          entry.available = false;
+        }
+        continue;
+      }
+
+      if (!isCurrent(current) || isMaintenanceLocked()) return;
+      const result = await importMediaFile(current.root, job.path, {
+        autoImport: {
+          cardId: job.id,
+          tagIds: assignment.tagIds,
+          collectionIds: assignment.collectionIds,
+          validateSource: () => assertSameFile(current, job),
+          markImported: (transactionDb) => {
+            if (!isCurrent(current) || isMaintenanceLocked()) throw new Error('Импорт приостановлен');
+            if (assignmentChanged(assignment, validAssignment(transactionDb, current, assignment))) {
+              throw new Error('Метка или коллекция стала недоступна');
+            }
+            const result = transactionDb.prepare(`UPDATE auto_import_jobs SET state = 'imported',
+              source_state = ?, error = NULL WHERE id = ? AND state = 'queued'`).run(assignment.sourceAction, job.id);
+            if (!result.changes) throw new Error('Подтверждённый файл изменился');
+          }
+        }
+      }).catch((error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }));
+      if (!isCurrent(current) || isMaintenanceLocked()) return;
+      const liveDb = sessionDb(current);
+      if (result.ok) {
+        imported.push(result.row.id);
+        if (assignment.sourceAction === 'trash') startCleanup(current);
+        if (imported.length >= 16) await reportImported(current, imported.splice(0));
+      } else {
+        if (/ENOSPC|недостаточно места/i.test(result.error)) {
+          current.waitingForSpace = true;
+          return;
+        }
+        const state = assignmentChanged(assignment, validAssignment(liveDb, current, assignment)) ? 'blocked' : 'failed';
+        liveDb.prepare("UPDATE auto_import_jobs SET state = ?, error = ? WHERE id = ? AND state = 'queued'")
+          .run(state, result.error, job.id);
+      }
+      notifyChanged();
     }
   } finally {
-    processing = false;
+    current.activeJobId = undefined;
+    if (isCurrent(current) && imported.length) await reportImported(current, imported);
+    notifyChanged();
+  }
+}
 
-    if (sessionAttempted > 0) {
-      if (sessionSuccessPaths.length > 0) {
-        allowMediaStagingPaths(sessionSuccessPaths);
+async function reportImported(current: Session, ids: string[]): Promise<void> {
+  const [{ queueCardsForIndexing }, { triggerDuplicateScanAfterImport }] = await Promise.all([
+    import('./ipcAi'), import('./ipcDuplicates')
+  ]);
+  if (!isCurrent(current)) return;
+  notifyChanged(true);
+  background(() => appendHistory(current.root, `Автоимпорт: добавлено ${ids.length}`));
+  background(() => queueCardsForIndexing(ids));
+  background(() => triggerDuplicateScanAfterImport());
+}
+
+function startCleanup(current: Session): void {
+  if (current.cleanup || !isCurrent(current) || isMaintenanceLocked()) return;
+  current.cleanup = true;
+  background(async () => {
+    try {
+      while (isCurrent(current) && !isMaintenanceLocked()) {
+        const jobs = sessionDb(current).prepare("SELECT * FROM auto_import_jobs WHERE source_state = 'trash' LIMIT 16")
+          .all() as AutoImportJob[];
+        if (!jobs.length) break;
+        await processSources(current, jobs);
       }
-      broadcastFinished({
-        imported: sessionImported,
-        attempted: sessionAttempted,
-        sourcePaths: sessionSuccessPaths
-      });
-      if (sessionImported > 0) {
-        const { triggerDuplicateScanAfterImport } = await import('./ipcDuplicates');
-        void triggerDuplicateScanAfterImport();
-      }
+    } finally {
+      current.cleanup = false;
+      notifyChanged();
     }
-
-    if (importQueue.length > 0 && !isMaintenanceLocked() && activeAutoImportSettings().enabled) {
-      void processQueue();
-    } else if (pendingRestart) {
-      pendingRestart = false;
-      doRestartAutoImportWatcher();
-    }
-  }
+  });
 }
 
-async function scanAndImport(folderPath: string): Promise<void> {
-  if (isMaintenanceLocked()) return;
-  if (!activeAutoImportSettings().enabled) return;
-  if (!readLibraryRootSync()) return;
-
-  const files = await listImportableFilesInRoot(folderPath);
-  for (const abs of files) enqueueUnique(abs);
-  void processQueue();
-}
-
-export function resumeAutoImportIfNeeded(): void {
-  if (importQueue.length > 0) {
-    void processQueue();
-  }
-}
-
-function doRestartAutoImportWatcher(): void {
-  stopWatcherInternal();
-  importQueue = [];
-  processing = false;
-
-  const auto = activeAutoImportSettings();
-  if (!auto.enabled || !auto.folderPath) return;
-
-  const libraryRoot = readLibraryRootSync();
-  if (!libraryRoot) return;
-
-  const folderPath = path.resolve(auto.folderPath);
-  try {
-    if (!fs.existsSync(folderPath) || !fs.statSync(folderPath).isDirectory()) return;
-  } catch {
-    return;
-  }
-
-  watchFolderPath = folderPath;
-
-  try {
-    watcher = fs.watch(folderPath, (_eventType, filename) => {
-      if (!filename) return;
-      const name = filename.toString();
-      if (name.includes('/') || name.includes('\\')) return;
-      scheduleFileForImport(path.join(folderPath, name));
-    });
-    watcher.on('error', () => {
-      stopWatcherInternal();
-    });
-  } catch {
-    stopWatcherInternal();
-    return;
-  }
-
-  void scanAndImport(folderPath);
+function startWorker(current: Session): void {
+  if (current.worker || !isCurrent(current) || isMaintenanceLocked()) return;
+  const db = sessionDb(current);
+  startCleanup(current);
+  if (!db.prepare("SELECT 1 FROM auto_import_jobs WHERE state = 'queued' LIMIT 1").get()) return;
+  if (autoImportSettings(db).paused || !autoImportSettings(db).enabled || current.waitingForSpace) return;
+  current.worker = runWorker(current).catch((error: unknown) => console.error('Auto-import worker:', error))
+    .finally(() => { current.worker = undefined; notifyChanged(); });
 }
 
 export function restartAutoImportWatcher(): void {
-  if (processing) {
-    pendingRestart = true;
-    stopWatcherInternal();
-    return;
-  }
-  doRestartAutoImportWatcher();
+  background(() => refreshWatchers(getSession()));
+}
+
+export function resumeAutoImportIfNeeded(): void {
+  restartAutoImportWatcher();
 }
 
 export async function rescanAutoImportFolder(): Promise<void> {
-  const auto = activeAutoImportSettings();
-  if (!auto.folderPath) return;
-  const folderPath = path.resolve(auto.folderPath);
-  await scanAndImport(folderPath);
+  const current = getSession();
+  if (!current || isMaintenanceLocked()) return;
+  const ids = listAutoImportFolders(sessionDb(current)).map(({ id }) => id);
+  await refreshWatchers(current, new Set(ids));
+}
+
+function jobsByFolder(db: Database.Database, condition: "state = 'pending'" | "source_state = 'ask'"): Map<string, AutoImportJob[]> {
+  const groups = new Map<string, AutoImportJob[]>();
+  const jobs = db.prepare('SELECT * FROM auto_import_jobs WHERE ' + condition).all() as AutoImportJob[];
+  for (const job of jobs) {
+    const key = condition === "source_state = 'ask'" ? JSON.stringify([job.folder_id, job.folder_path]) : job.folder_id;
+    const group = groups.get(key);
+    if (group) group.push(job);
+    else groups.set(key, [job]);
+  }
+  return groups;
+}
+
+async function snapshot(): Promise<AutoImportSnapshot | null> {
+  const current = getSession();
+  if (!current || isMaintenanceLocked()) return null;
+  const freeBytes = await volumeFreeBytes(current.root);
+  if (!isCurrent(current) || isMaintenanceLocked()) return null;
+  const db = sessionDb(current);
+  const settings = autoImportSettings(db);
+  const pending = jobsByFolder(db, "state = 'pending'");
+  const asks = jobsByFolder(db, "source_state = 'ask'");
+  const counts = new Map<string, Map<string, number>>();
+  const groups = db.prepare(`SELECT folder_id, state, COUNT(*) AS count FROM auto_import_jobs
+    WHERE state IN ('queued', 'imported', 'failed', 'blocked') GROUP BY folder_id, state`).all() as
+    Array<{ folder_id: string; state: string; count: number }>;
+  for (const { folder_id, state, count } of groups) {
+    const folderCounts = counts.get(folder_id) ?? new Map<string, number>();
+    folderCounts.set(state, count);
+    counts.set(folder_id, folderCounts);
+  }
+  return {
+    libraryId: current.libraryId,
+    enabled: !!settings.enabled,
+    paused: !!settings.paused,
+    scanning: [...current.watches.values()].some((entry) => !!entry.scan),
+    running: !!current.activeJobId,
+    waitingForSpace: current.waitingForSpace,
+    freeBytes,
+    folders: listAutoImportFolders(db).map(({ legacy: _legacy, ...folder }) => {
+      const jobs = pending.get(folder.id) ?? [];
+      const totals = counts.get(folder.id);
+      return {
+        ...folder,
+        available: current.watches.get(folder.id)?.available ?? null,
+        pending: jobs.length,
+        pendingBytes: jobs.reduce((sum, job) => sum + job.bytes, 0),
+        pendingToken: autoImportToken(jobs),
+        queued: totals?.get('queued') ?? 0,
+        imported: totals?.get('imported') ?? 0,
+        failed: totals?.get('failed') ?? 0,
+        blocked: totals?.get('blocked') ?? 0
+      };
+    }),
+    sourceRequests: [...asks.values()].flatMap((jobs) => {
+      const { folder_id: folderId, folder_path: path } = jobs[0]!;
+      return counts.get(folderId)?.get('queued') ? [] : [{ folderId, path, count: jobs.length, token: autoImportToken(jobs) }];
+    }),
+    recentErrors: (db.prepare(`SELECT path, error AS message FROM auto_import_jobs
+      WHERE error IS NOT NULL AND (state IN ('failed', 'blocked') OR source_state = 'error')
+      ORDER BY rowid DESC LIMIT 20`).all() as AutoImportSnapshot['recentErrors'])
+  };
+}
+
+function sanitizeIds(value: unknown): string[] {
+  return Array.isArray(value) ? [...new Set(value.filter((id): id is string => typeof id === 'string' && !!id))] : [];
+}
+
+function checkedSourceAction(value: unknown): AutoImportFolder['sourceAction'] {
+  if (value === 'ask' || value === 'keep' || value === 'trash') return value;
+  throw new Error('Неизвестное действие с исходниками');
+}
+
+async function changeSettings(current: Session, action: AutoImportAction): Promise<void> {
+  const db = sessionDb(current);
+  const folders = listAutoImportFolders(db);
+  switch (action.type) {
+    case 'enable':
+      db.prepare('UPDATE auto_import_settings SET enabled = ? WHERE singleton = 1').run(Number(action.enabled === true));
+      break;
+    case 'save-folder': {
+      const existing = folders.find(({ id }) => id === action.folder.id);
+      if (action.folder.id && !existing) throw new Error('Папка не найдена');
+      if (typeof action.folder.path !== 'string' || !path.isAbsolute(action.folder.path)) throw new Error('Укажите папку');
+      const folderPath = path.resolve(action.folder.path);
+      if (folders.some((folder) => folder.id !== existing?.id && pathKey(folder.path) === pathKey(folderPath))) {
+        throw new Error('Эта папка уже добавлена');
+      }
+      const locationChanged = existing?.path !== folderPath;
+      if (locationChanged) {
+        await folderIdentity(current.root, folderPath);
+        if (!isCurrent(current)) throw new Error('Активная библиотека изменилась');
+      }
+      const liveDb = sessionDb(current);
+      const folder: AutoImportFolder = {
+        id: existing?.id ?? randomUUID(),
+        path: folderPath,
+        enabled: action.folder.enabled === true,
+        tagIds: sanitizeIds(action.folder.tagIds),
+        collectionIds: sanitizeIds(action.folder.collectionIds),
+        sourceAction: checkedSourceAction(action.folder.sourceAction)
+      };
+      liveDb.transaction(() => {
+        if (existing && locationChanged) {
+          const busy = liveDb.prepare("SELECT 1 FROM auto_import_jobs WHERE folder_id = ? AND state = 'queued' LIMIT 1").get(folder.id);
+          if (busy) throw new Error('Завершите или отмените добавление файлов перед сменой пути');
+          forgetAutoImportLocation(liveDb, folder.id);
+        }
+        // Recheck after resolving the filesystem path, because another window may have saved meanwhile.
+        const latest = listAutoImportFolders(liveDb);
+        if (existing && !latest.some(({ id }) => id === existing.id)) throw new Error('Папка удалена');
+        if (latest.some((item) => item.id !== folder.id && pathKey(item.path) === pathKey(folder.path))) {
+          throw new Error('Эта папка уже добавлена');
+        }
+        saveAutoImportFolder(liveDb, folder, existing?.legacy && !locationChanged);
+        if (!existing && latest.length === 0) {
+          liveDb.prepare('UPDATE auto_import_settings SET enabled = 1 WHERE singleton = 1').run();
+        }
+      })();
+      if (locationChanged) {
+        const previous = current.watches.get(folder.id);
+        if (previous) closeWatch(previous);
+        current.watches.delete(folder.id);
+      }
+      break;
+    }
+    case 'edit-folders': {
+      const selected = new Set(sanitizeIds(action.ids));
+      const addTags = sanitizeIds(action.addTags);
+      const removeTags = new Set(sanitizeIds(action.removeTags));
+      db.transaction(() => {
+        for (const { legacy, ...folder } of folders) {
+          if (!selected.has(folder.id)) continue;
+          saveAutoImportFolder(db, {
+            ...folder,
+            enabled: action.enabled ?? folder.enabled,
+            tagIds: [...new Set([...folder.tagIds, ...addTags])].filter((id) => !removeTags.has(id)),
+            sourceAction: action.sourceAction === undefined ? folder.sourceAction : checkedSourceAction(action.sourceAction)
+          }, legacy);
+        }
+      })();
+      break;
+    }
+    case 'remove-folder':
+      db.transaction(() => {
+        const busy = db.prepare("SELECT 1 FROM auto_import_jobs WHERE folder_id = ? AND state = 'queued' LIMIT 1").get(action.id);
+        if (busy) throw new Error('Завершите или отмените добавление файлов перед удалением папки');
+        forgetAutoImportLocation(db, action.id);
+        db.prepare('DELETE FROM auto_import_folders WHERE id = ?').run(action.id);
+      })();
+      break;
+  }
+}
+
+async function confirmFiles(current: Session, requested: Array<{ id: string; token: string }>): Promise<void> {
+  const selected = new Map(requested.map(({ id, token }) => [id, token]));
+  const collect = (db: Database.Database) => {
+    if (!autoImportSettings(db).enabled) throw new Error('Автоимпорт выключен');
+    const pending = jobsByFolder(db, "state = 'pending'");
+    const result = listAutoImportFolders(db).filter((folder) => selected.has(folder.id)).map((folder) => {
+      const jobs = pending.get(folder.id) ?? [];
+      const assignment = autoImportAssignment(folder);
+      if (!folder.enabled || !current.watches.get(folder.id)?.available || autoImportToken(jobs) !== selected.get(folder.id)) {
+        throw new Error('Список файлов изменился. Проверьте его и подтвердите ещё раз');
+      }
+      if (assignmentChanged(assignment, validAssignment(db, current, assignment))) {
+        throw new Error('Сначала обновите метки и коллекции в настройках папки');
+      }
+      return { folder, jobs };
+    });
+    if (result.length !== selected.size) throw new Error('Список папок изменился');
+    return result;
+  };
+  const preliminary = collect(sessionDb(current));
+  const bytes = preliminary.reduce((sum, group) => sum + group.jobs.reduce((size, job) => size + job.bytes, 0), 0);
+  const queued = sessionDb(current).prepare("SELECT COALESCE(SUM(bytes), 0) AS bytes FROM auto_import_jobs WHERE state = 'queued'")
+    .get() as { bytes: number };
+  await assertEnoughDiskSpace(current.root, bytes + queued.bytes);
+  const db = sessionDb(current);
+  db.transaction(() => {
+    const queue = db.prepare("UPDATE auto_import_jobs SET state = 'queued', assignment = ? WHERE id = ? AND state = 'pending'");
+    for (const { folder, jobs } of collect(db)) {
+      const assignment = JSON.stringify(autoImportAssignment(folder));
+      for (const job of jobs) queue.run(assignment, job.id);
+    }
+  })();
+}
+
+async function handleAction(action: AutoImportAction): Promise<void> {
+  const current = getSession();
+  if (!current || action?.libraryId !== current.libraryId) throw new Error('Активная библиотека изменилась');
+  const db = sessionDb(current);
+  switch (action.type) {
+    case 'enable':
+    case 'save-folder':
+    case 'edit-folders':
+    case 'remove-folder':
+      await changeSettings(current, action);
+      background(() => refreshWatchers(current));
+      break;
+    case 'scan':
+      background(() => refreshWatchers(current, new Set(sanitizeIds(action.ids)), true));
+      break;
+    case 'confirm':
+      await confirmFiles(current, action.folders);
+      break;
+    case 'pause':
+    case 'resume':
+      current.waitingForSpace = false;
+      db.prepare('UPDATE auto_import_settings SET paused = ? WHERE singleton = 1').run(Number(action.type === 'pause'));
+      break;
+    case 'cancel':
+      db.prepare(`UPDATE auto_import_jobs SET state = 'cancelled', error = NULL
+        WHERE state IN ('queued', 'failed', 'blocked') AND id != ?`).run(current.activeJobId ?? '');
+      current.waitingForSpace = false;
+      break;
+    case 'retry':
+    case 'resolve-assignments': {
+      const ids = new Set(sanitizeIds(action.ids));
+      const state = action.type === 'retry' ? 'failed' : 'blocked';
+      const jobs = db.prepare('SELECT * FROM auto_import_jobs WHERE state = ?').all(state) as AutoImportJob[];
+      const folders = new Map(listAutoImportFolders(db).map((folder) => [folder.id, folder]));
+      const update = db.prepare("UPDATE auto_import_jobs SET state = 'queued', assignment = ?, error = NULL WHERE id = ?");
+      db.transaction(() => {
+        for (const job of jobs) {
+          if (!ids.has(job.folder_id)) continue;
+          const previous = JSON.parse(job.assignment!) as AutoImportAssignment;
+          const folder = folders.get(job.folder_id);
+          const settings = action.type === 'resolve-assignments' && action.useCurrentSettings && folder
+            ? { ...autoImportAssignment(folder), sourceAction: previous.sourceAction }
+            : previous;
+          const assignment = action.type === 'resolve-assignments' ? validAssignment(db, current, settings) : previous;
+          update.run(JSON.stringify(assignment), job.id);
+        }
+      })();
+      break;
+    }
+    case 'sources': {
+      const jobs = jobsByFolder(db, "source_state = 'ask'").get(JSON.stringify([action.folderId, action.path])) ?? [];
+      if (autoImportToken(jobs) !== action.token) throw new Error('Список исходников изменился');
+      const next = action.action === 'trash' ? 'trash' : 'keep';
+      db.transaction(() => {
+        const apply = db.prepare('UPDATE auto_import_jobs SET source_state = ? WHERE id = ?');
+        for (const job of jobs) apply.run(next, job.id);
+      })();
+      break;
+    }
+    default:
+      throw new Error('Неизвестное действие автоимпорта');
+  }
+  startWorker(current);
+  notifyChanged();
 }
 
 export function registerAutoImportIpc(): void {
-  if (ipcRegistered) return;
-  ipcRegistered = true;
-
+  if (registered) return;
+  registered = true;
   ipcMain.handle('arc:auto-import-rescan', async () => {
     await rescanAutoImportFolder();
     return { ok: true as const };
+  });
+  ipcMain.handle('arc:auto-import-snapshot', () => snapshot());
+  ipcMain.handle('arc:auto-import-action', async (_event, action: AutoImportAction) => {
+    try {
+      await handleAction(action);
+      return { ok: true as const };
+    } catch (error) {
+      notifyChanged();
+      return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
+    }
   });
 }

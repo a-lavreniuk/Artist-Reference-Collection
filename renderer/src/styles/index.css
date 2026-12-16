@@ -7553,13 +7553,55 @@ html[data-theme="light"] .arc-settings-ai-model-card__actions .btn-group-ds .btn
   color: var(--ui-text-secondary);
 }
 
-/** Figma 1036:36990 — gap 32px между toggle и строкой папки. */
-.arc-settings-auto-import__folder {
-  margin-top: var(--s-4);
+.arc-auto-import-settings,
+.arc-auto-import-panel,
+.arc-auto-import-picker {
+  display: grid;
+  gap: var(--s-2);
 }
 
-.arc-settings-auto-import__sources {
-  margin-top: var(--s-3);
+.arc-auto-import-panel {
+  border-top: 1px solid var(--surface-border-default);
+  padding-block: var(--s-2);
+}
+
+.arc-auto-import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-1);
+}
+
+.arc-auto-import-list {
+  display: grid;
+}
+
+.arc-auto-import-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, auto) auto auto;
+  gap: var(--s-1);
+  align-items: center;
+  min-width: 0;
+  padding-block: var(--s-1);
+  border-bottom: 1px solid var(--surface-border-default);
+}
+
+.arc-auto-import-folder-name {
+  min-width: 0;
+}
+
+.arc-auto-import-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.arc-auto-import-path {
+  overflow-wrap: anywhere;
+}
+
+.arc-auto-import-picker {
+  margin-top: var(--s-1);
 }
 
 .arc-settings-block__title {

@@ -545,6 +545,13 @@ export function getCurrentLibraryRoot(): string | null {
 export type ImportMediaOptions = {
   linkUrl?: string;
   name?: string;
+  autoImport?: {
+    cardId: string;
+    tagIds: string[];
+    collectionIds: string[];
+    validateSource: () => Promise<void>;
+    markImported: (db: Database.Database) => void;
+  };
 };
 
 export async function importMediaFile(
@@ -571,7 +578,7 @@ export async function importMediaFile(
   }
   if (!st.isFile()) return { ok: false, error: `Не файл: ${baseName}` };
 
-  const id = crypto.randomUUID();
+  const id = options?.autoImport?.cardId ?? crypto.randomUUID();
   const addedAt = new Date().toISOString();
   const birthMs = st.birthtimeMs ?? st.birthtime.getTime();
   const fileCreatedAt =
@@ -650,8 +657,8 @@ export async function importMediaFile(
       height,
       fileSize: st.size,
       dominantColorHex,
-      tagIds: [],
-      collectionIds: [],
+      tagIds: options?.autoImport?.tagIds ?? [],
+      collectionIds: options?.autoImport?.collectionIds ?? [],
       ...(phash ? { phash } : {}),
       ...(durationMs ? { durationMs } : {}),
       ...(videoWidth ? { videoWidth } : {}),
@@ -660,13 +667,14 @@ export async function importMediaFile(
       ...(linkUrlTrimmed ? { linkUrl: linkUrlTrimmed } : {}),
       ...(nameTrimmed ? { name: nameTrimmed } : {})
     };
+    await options?.autoImport?.validateSource();
     await writeCardJson(root, cardJson);
 
     const thumbSRel = thumbSRelPath(cardId);
     const thumbMRel = thumbMRelPath(cardId);
     const thumbLRel = thumbLRelPath(cardId);
 
-    db.prepare(
+    const insertCard = () => db.prepare(
       `INSERT INTO cards (
         id, type, added_at, format, width, height, file_size, duration_ms, dominant_color, palette_json, phash_json,
         original_rel, thumb_s_rel, thumb_m_rel, thumb_l_rel, name, link_url
@@ -690,6 +698,16 @@ export async function importMediaFile(
       cardJson.name ?? null,
       cardJson.linkUrl ?? null
     );
+    if (options?.autoImport) {
+      const autoImport = options.autoImport;
+      db.transaction(() => {
+        insertCard();
+        syncCardRelations(db, cardId, cardJson.tagIds, cardJson.collectionIds);
+        autoImport.markImported(db);
+      })();
+    } else {
+      insertCard();
+    }
 
     return {
       ok: true,
