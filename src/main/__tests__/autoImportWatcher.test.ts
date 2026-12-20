@@ -1,4 +1,6 @@
-import { mkdir, mkdtemp, rename, rm, utimes, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
@@ -12,7 +14,13 @@ const runtime = vi.hoisted(() => ({
   temp: '',
   legacy: null as string | null,
   handlers: new Map<string, (...args: never[]) => Promise<unknown>>(),
-  trash: vi.fn(async (_file: string) => undefined)
+  trash: vi.fn(async (_file: string) => undefined),
+  diskChecks: 0,
+  failDiskCheck: 0,
+  visibleTags: ['tag-1'],
+  importGate: null as Promise<void> | null,
+  importCalls: 0,
+  failNextImport: false
 }));
 
 vi.mock('electron', () => ({
@@ -36,8 +44,35 @@ vi.mock('../librarySessionSnapshot', () => ({
 vi.mock('../maintenanceLock', () => ({ isMaintenanceLocked: () => false }));
 vi.mock('../storage/tagCatalog', async (importOriginal) => ({
   ...await importOriginal<typeof import('../storage/tagCatalog')>(),
-  filterVisibleTagIds: (ids: string[]) => ids.filter((id) => id === 'tag-1')
+  filterVisibleTagIds: (ids: string[]) => ids.filter((id) => runtime.visibleTags.includes(id))
 }));
+vi.mock('../storage/diskSpace', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../storage/diskSpace')>();
+  return {
+    ...actual,
+    assertEnoughDiskSpace: async (root: string, bytes: number) => {
+      runtime.diskChecks += 1;
+      if (runtime.diskChecks === runtime.failDiskCheck) throw new Error('Недостаточно места на диске');
+      await actual.assertEnoughDiskSpace(root, bytes);
+    }
+  };
+});
+vi.mock('../storage/libraryStorage', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../storage/libraryStorage')>();
+  return {
+    ...actual,
+    importMediaFile: async (...args: Parameters<typeof actual.importMediaFile>) => {
+      runtime.importCalls += 1;
+      if (runtime.failNextImport) {
+        runtime.failNextImport = false;
+        return { ok: false as const, error: 'Временная ошибка чтения' };
+      }
+      const gate = runtime.importGate;
+      if (gate) await gate;
+      return actual.importMediaFile(...args);
+    }
+  };
+});
 vi.mock('../ipcAi', () => ({ queueCardsForIndexing: vi.fn() }));
 vi.mock('../ipcDuplicates', () => ({ triggerDuplicateScanAfterImport: vi.fn() }));
 vi.mock('../libraryHistory', () => ({ appendHistory: vi.fn() }));
@@ -48,6 +83,8 @@ vi.mock('../duplicateScanService', () => ({
 import { registerAutoImportIpc, rescanAutoImportFolder, stopAutoImportWatcher } from '../autoImportWatcher';
 import { closeLibraryDb, openLibraryDb } from '../storage/db';
 import { closeTagCatalogDb } from '../storage/tagCatalog';
+import { saveAutoImportFolder } from '../storage/autoImportStore';
+import { resolveFfmpegExecutable } from '../ffmpeg';
 
 function supportsSqlite(): boolean {
   try {
@@ -92,17 +129,26 @@ function cards() {
 async function confirmPending() {
   return action({
     type: 'confirm',
-    folders: (await snapshot()).folders.map(({ id, pendingToken }) => ({ id, token: pendingToken }))
+    folders: (await snapshot()).folders.filter((folder) => folder.enabled && folder.available &&
+      !folder.invalidAssignment && folder.pending > 0).map(({ id, pendingToken }) => ({ id, token: pendingToken }))
   });
 }
 
 describe.skipIf(!supportsSqlite())('auto-import across filesystem, queue and cards', () => {
   beforeEach(async () => {
+    // libvips can retain an open Windows handle for decoded WebP fixtures.
+    sharp.cache(false);
     runtime.temp = await mkdtemp(path.join(os.tmpdir(), 'arc-auto-import-'));
     runtime.root = path.join(runtime.temp, 'library');
     runtime.id = 'library-1';
     runtime.legacy = null;
-    runtime.trash.mockClear();
+    runtime.trash.mockReset().mockImplementation(async () => undefined);
+    runtime.diskChecks = 0;
+    runtime.failDiskCheck = 0;
+    runtime.visibleTags = ['tag-1'];
+    runtime.importGate = null;
+    runtime.importCalls = 0;
+    runtime.failNextImport = false;
     await mkdir(runtime.root);
     openLibraryDb(runtime.root).prepare(`INSERT INTO collections (id, name, created_at)
       VALUES ('collection-1', 'Test', '2026-12-17')`).run();
@@ -114,7 +160,7 @@ describe.skipIf(!supportsSqlite())('auto-import across filesystem, queue and car
     closeLibraryDb();
     closeTagCatalogDb();
     await rm(runtime.temp, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
-  });
+  }, 15_000);
 
   it('confirms two folders, preserves identical copies and applies the saved assignments', async () => {
     const first = path.join(runtime.temp, 'first');
@@ -211,9 +257,10 @@ describe.skipIf(!supportsSqlite())('auto-import across filesystem, queue and car
     const secondRoot = path.join(runtime.temp, 'other-library');
     const source = path.join(runtime.temp, 'many');
     await Promise.all([mkdir(secondRoot), mkdir(source)]);
+    const sample = await sharp({ create: { width: 16, height: 16, channels: 3, background: '#334499' } }).png().toBuffer();
     for (let offset = 0; offset < 510; offset += 64) {
       await Promise.all(Array.from({ length: Math.min(64, 510 - offset) }, (_, index) =>
-        writeFile(path.join(source, `${offset + index}.png`), 'test fixture')));
+        writeFile(path.join(source, `${offset + index}.png`), sample)));
     }
     await configure(source);
     await vi.waitFor(async () => expect((await snapshot()).folders[0]?.pending).toBe(510), { timeout: 8000 });
@@ -229,7 +276,12 @@ describe.skipIf(!supportsSqlite())('auto-import across filesystem, queue and car
     expect((await snapshot()).folders[0]?.queued).toBe(510);
     expect((await snapshot()).paused).toBe(true);
     expect(cards()).toHaveLength(0);
-  }, 20_000);
+    await rescanAutoImportFolder();
+    expect(await action({ type: 'resume' })).toEqual({ ok: true });
+    await vi.waitFor(() => expect(cards()).toHaveLength(510), { timeout: 180_000, interval: 500 });
+    expect((await snapshot()).progress).toBeNull();
+    expect((await snapshot()).folders[0]).toMatchObject({ imported: 510, failed: 0, queued: 0 });
+  }, 200_000);
 
   it('waits for a source to return without treating its retained original as new', async () => {
     const source = path.join(runtime.temp, 'removable');
@@ -264,4 +316,338 @@ describe.skipIf(!supportsSqlite())('auto-import across filesystem, queue and car
     expect(await confirmPending()).toMatchObject({ ok: false });
     expect(cards()).toHaveLength(0);
   }, 12_000);
+
+  it('only watches enabled direct folders and imports new files with updated assignments', async () => {
+    const source = path.join(runtime.temp, 'watched');
+    const other = path.join(runtime.temp, 'disabled');
+    await Promise.all([mkdir(path.join(source, 'nested'), { recursive: true }), mkdir(other)]);
+    await configure(source);
+    await configure(other);
+    const [first, second] = (await snapshot()).folders;
+    await action({ type: 'set-folder-enabled', id: second!.id, enabled: false });
+    await action({ type: 'enable', enabled: false });
+    await Promise.all([
+      makeImage(path.join(source, 'first.PNG')),
+      makeImage(path.join(source, 'nested', 'nested.png')),
+      makeImage(path.join(other, 'other.png')),
+      writeFile(path.join(source, 'ignored.txt'), 'unsupported'),
+      writeFile(path.join(source, 'empty.png'), '')
+    ]);
+    await rescanAutoImportFolder();
+    expect(await snapshot()).toMatchObject({ enabled: false, folders: [{ pending: 0 }, { pending: 0, enabled: false }] });
+    await action({ type: 'enable', enabled: true });
+    await vi.waitFor(async () => expect((await snapshot()).folders.map((folder) => folder.pending)).toEqual([1, 0]), { timeout: 6000 });
+    expect(await confirmPending()).toEqual({ ok: true });
+    await vi.waitFor(() => expect(cards()).toHaveLength(1), { timeout: 6000 });
+    await action({ type: 'save-folder', folder: { ...first!, tagIds: [], collectionIds: [], sourceAction: 'keep' } });
+    await makeImage(path.join(source, 'next.jpg.png'));
+    await vi.waitFor(async () => expect((await snapshot()).folders[0]?.pending).toBe(1), { timeout: 6000 });
+    await confirmPending();
+    await vi.waitFor(() => expect(cards()).toHaveLength(2), { timeout: 6000 });
+    const db = openLibraryDb(runtime.root);
+    expect(db.prepare('SELECT tag_id FROM card_tags').all()).toEqual([{ tag_id: 'tag-1' }]);
+    expect(db.prepare('SELECT collection_id FROM card_collections').all()).toEqual([{ collection_id: 'collection-1' }]);
+    await action({ type: 'set-folder-enabled', id: second!.id, enabled: true });
+    await vi.waitFor(async () => expect((await snapshot()).folders[1]?.pending).toBe(1), { timeout: 6000 });
+    expect(await confirmPending()).toEqual({ ok: true });
+    await vi.waitFor(() => expect(cards()).toHaveLength(3), { timeout: 6000 });
+  }, 25_000);
+
+  it('applies keep, ask and trash separately and never removes folders', async () => {
+    const sources = ['keep', 'ask', 'trash'].map((name) => path.join(runtime.temp, name));
+    const [keep, ask, trash] = sources;
+    runtime.trash.mockImplementation(async (file) => { await rm(file); });
+    for (const [index, source] of sources.entries()) {
+      await mkdir(source);
+      await makeImage(path.join(source, 'file.png'));
+      await configure(source, (['keep', 'ask', 'trash'] as const)[index]!);
+    }
+    await vi.waitFor(async () => expect((await snapshot()).folders.map((folder) => folder.pending)).toEqual([1, 1, 1]), { timeout: 6000 });
+    await confirmPending();
+    await vi.waitFor(() => expect(cards()).toHaveLength(3), { timeout: 6000 });
+    await vi.waitFor(async () => {
+      expect((await snapshot()).sourceRequests).toHaveLength(1);
+      expect(runtime.trash).toHaveBeenCalledWith(path.join(trash!, 'file.png'));
+    });
+    const request = (await snapshot()).sourceRequests[0]!;
+    expect(request.path).toBe(ask);
+    await action({ type: 'sources', ...request, action: 'keep' });
+    expect((await snapshot()).sourceRequests).toHaveLength(0);
+    await access(path.join(keep!, 'file.png'));
+    await access(path.join(ask!, 'file.png'));
+    await expect(access(path.join(trash!, 'file.png'))).rejects.toThrow();
+    for (const source of sources) await access(source);
+    expect(runtime.trash).toHaveBeenCalledTimes(1);
+    const askFile = path.join(ask!, 'next.png');
+    await makeImage(askFile);
+    await vi.waitFor(async () => expect((await snapshot()).folders[1]?.pending).toBe(1), { timeout: 6000 });
+    await confirmPending();
+    await vi.waitFor(async () => expect((await snapshot()).sourceRequests).toHaveLength(1), { timeout: 6000 });
+    await action({ type: 'sources', ...(await snapshot()).sourceRequests[0]!, action: 'trash' });
+    await vi.waitFor(async () => expect(access(askFile)).rejects.toThrow());
+    await access(ask!);
+  }, 15_000);
+
+  it('retries an unchanged file after an import failure and reports a trash failure without losing the source', async () => {
+    const source = path.join(runtime.temp, 'retry');
+    await mkdir(source);
+    const file = path.join(source, 'one.png');
+    await makeImage(file);
+    await configure(source, 'trash');
+    await vi.waitFor(async () => expect((await snapshot()).folders[0]?.pending).toBe(1), { timeout: 6000 });
+    runtime.failNextImport = true;
+    await confirmPending();
+    await vi.waitFor(async () => expect((await snapshot()).folders[0]?.failed).toBe(1), { timeout: 6000 });
+    expect(cards()).toHaveLength(0);
+    expect(runtime.trash).not.toHaveBeenCalled();
+    runtime.trash.mockRejectedValueOnce(Object.assign(new Error('Корзина недоступна'), { code: 'ENOENT' }));
+    expect(await action({ type: 'retry', ids: [(await snapshot()).folders[0]!.id] })).toEqual({ ok: true });
+    await vi.waitFor(async () => expect((await snapshot()).folders[0]).toMatchObject({ failed: 0, imported: 1, sourceErrors: 1 }), { timeout: 6000 });
+    expect(cards()).toHaveLength(1);
+    await access(file);
+    expect((await snapshot()).recentErrors[0]?.message).toBe('Корзина недоступна');
+  }, 15_000);
+
+  it('imports the current image and video formats through the same file queue', async () => {
+    const source = path.join(runtime.temp, 'media-formats');
+    await mkdir(source);
+    const image = sharp({ create: { width: 48, height: 48, channels: 3, background: '#334499' } });
+    await Promise.all([
+      image.clone().jpeg().toFile(path.join(source, 'image.JPG')),
+      image.clone().webp().toFile(path.join(source, 'image.webp')),
+      image.clone().gif().toFile(path.join(source, 'animated.gif'))
+    ]);
+    await promisify(execFile)(resolveFfmpegExecutable(), [
+      '-y', '-f', 'lavfi', '-i', 'color=c=blue:s=48x48:d=1:r=2',
+      '-pix_fmt', 'yuv420p', path.join(source, 'clip.mp4')
+    ], { windowsHide: true, timeout: 15_000 });
+    await configure(source);
+    await vi.waitFor(async () => expect((await snapshot()).folders[0]?.pending).toBe(4), { timeout: 6000 });
+    await confirmPending();
+    await vi.waitFor(() => expect(cards()).toHaveLength(4), { timeout: 20_000 });
+    await vi.waitFor(async () => expect((await snapshot()).running).toBe(false), { timeout: 5000 });
+    const rows = openLibraryDb(runtime.root).prepare('SELECT format, type FROM cards ORDER BY format').all();
+    expect(rows).toEqual([
+      { format: 'gif', type: 'video' }, { format: 'jpg', type: 'image' },
+      { format: 'mp4', type: 'video' }, { format: 'webp', type: 'image' }
+    ]);
+  }, 35_000);
+
+  it('isolates corrupt files and deleted assignments, then retries a repaired source', async () => {
+    const bad = path.join(runtime.temp, 'bad');
+    const good = path.join(runtime.temp, 'good');
+    await Promise.all([mkdir(bad), mkdir(good)]);
+    const badFile = path.join(bad, 'bad.png');
+    await writeFile(badFile, 'broken content');
+    await makeImage(path.join(good, 'good.png'));
+    await configure(bad, 'trash');
+    await configure(good);
+    await vi.waitFor(async () => expect((await snapshot()).folders.map((folder) => folder.pending)).toEqual([1, 1]), { timeout: 6000 });
+    const badFolder = (await snapshot()).folders[0]!;
+    await action({ type: 'save-folder', folder: { ...badFolder, tagIds: ['missing'] } });
+    expect((await snapshot()).folders[0]?.invalidAssignment).toBe(true);
+    await confirmPending();
+    await vi.waitFor(() => expect(cards()).toHaveLength(1), { timeout: 6000 });
+    await action({ type: 'save-folder', folder: { ...badFolder, tagIds: [] } });
+    await confirmPending();
+    await vi.waitFor(async () => expect((await snapshot()).folders[0]?.failed).toBe(1), { timeout: 6000 });
+    expect(runtime.trash).not.toHaveBeenCalled();
+    expect(await readFile(badFile, 'utf8')).toBe('broken content');
+    await makeImage(badFile);
+    await vi.waitFor(async () => expect((await snapshot()).folders[0]).toMatchObject({ failed: 0, pending: 1 }), { timeout: 6000 });
+    await confirmPending();
+    await vi.waitFor(() => expect(cards()).toHaveLength(2), { timeout: 6000 });
+    await vi.waitFor(() => expect(runtime.trash).toHaveBeenCalledWith(badFile));
+  }, 25_000);
+
+  it('checks free space before confirmation and resumes a queue interrupted by disk pressure', async () => {
+    const source = path.join(runtime.temp, 'disk');
+    await mkdir(source);
+    await makeImage(path.join(source, 'one.png'));
+    await configure(source);
+    await vi.waitFor(async () => expect((await snapshot()).folders[0]?.pending).toBe(1), { timeout: 6000 });
+    runtime.failDiskCheck = 1;
+    expect(await confirmPending()).toMatchObject({ ok: false, error: 'Недостаточно места на диске' });
+    expect((await snapshot()).folders[0]).toMatchObject({ pending: 1, queued: 0 });
+    runtime.failDiskCheck = 3;
+    expect(await confirmPending()).toEqual({ ok: true });
+    await vi.waitFor(async () => expect(await snapshot()).toMatchObject({ waitingForSpace: true, progress: { current: 0, total: 1 } }));
+    expect(cards()).toHaveLength(0);
+    expect(await action({ type: 'resume' })).toEqual({ ok: true });
+    await vi.waitFor(() => expect(cards()).toHaveLength(1), { timeout: 6000 });
+    expect((await snapshot()).progress).toBeNull();
+  }, 15_000);
+
+  it('keeps waiting work separate from other folders and preserves confirmed assignments until resolved', async () => {
+    const later = path.join(runtime.temp, 'later');
+    const other = path.join(runtime.temp, 'other');
+    await Promise.all([mkdir(later), mkdir(other)]);
+    await makeImage(path.join(later, 'waiting.png'));
+    await configure(later);
+    await configure(other, 'ask');
+    await vi.waitFor(async () => expect((await snapshot()).folders[0]?.pending).toBe(1), { timeout: 6000 });
+    const waiting = (await snapshot()).folders[0]!;
+    await action({ type: 'pause' });
+    await confirmPending();
+    await action({ type: 'set-folder-enabled', id: waiting.id, enabled: false });
+    await action({ type: 'resume' });
+    await makeImage(path.join(other, 'other.png'));
+    await vi.waitFor(async () => expect((await snapshot()).folders[1]?.pending).toBe(1), { timeout: 6000 });
+    expect(await confirmPending()).toEqual({ ok: true });
+    await vi.waitFor(() => expect(cards()).toHaveLength(1), { timeout: 6000 });
+    expect((await snapshot()).progress).toEqual({ current: 1, total: 2 });
+    expect((await snapshot()).sourceRequests[0]?.path).toBe(other);
+    const request = (await snapshot()).sourceRequests[0]!;
+    await action({ type: 'sources', ...request, action: 'keep' });
+    runtime.visibleTags = [];
+    await action({ type: 'set-folder-enabled', id: waiting.id, enabled: true });
+    await vi.waitFor(async () => expect((await snapshot()).folders[0]?.blocked).toBe(1), { timeout: 6000 });
+    expect(cards()).toHaveLength(1);
+    const settings = (await snapshot()).folders[0]!;
+    expect(await action({ type: 'resolve-assignments', ids: [waiting.id], useCurrentSettings: true })).toMatchObject({ ok: false });
+    await action({ type: 'save-folder', folder: { ...settings, tagIds: [] } });
+    expect(await action({ type: 'resolve-assignments', ids: [waiting.id], useCurrentSettings: true })).toEqual({ ok: true });
+    await vi.waitFor(() => expect(cards()).toHaveLength(2), { timeout: 6000 });
+    expect((await snapshot()).folders[0]).toMatchObject({ blocked: 0, imported: 1 });
+    expect(openLibraryDb(runtime.root).prepare('SELECT tag_id FROM card_tags').all()).toEqual([{ tag_id: 'tag-1' }]);
+  }, 25_000);
+
+  it('does not run two workers against the same card after switching away and back mid-import', async () => {
+    const root = runtime.root;
+    const otherRoot = path.join(runtime.temp, 'other-library');
+    const source = path.join(runtime.temp, 'source');
+    await Promise.all([mkdir(otherRoot), mkdir(source)]);
+    await makeImage(path.join(source, 'one.png'));
+    await configure(source);
+    await vi.waitFor(async () => expect((await snapshot()).folders[0]?.pending).toBe(1), { timeout: 6000 });
+    let release!: () => void;
+    runtime.importGate = new Promise<void>((resolve) => { release = resolve; });
+    try {
+      expect(await confirmPending()).toEqual({ ok: true });
+      await vi.waitFor(() => expect(runtime.importCalls).toBe(1));
+      runtime.root = otherRoot;
+      runtime.id = 'library-2';
+      expect((await snapshot()).folders).toHaveLength(0);
+      runtime.root = root;
+      runtime.id = 'library-1';
+      await rescanAutoImportFolder();
+      expect(runtime.importCalls).toBe(1);
+      expect((await snapshot()).folders[0]?.queued).toBe(1);
+    } finally {
+      runtime.importGate = null;
+      release();
+    }
+    await vi.waitFor(() => expect(cards()).toHaveLength(1), { timeout: 6000 });
+    expect(runtime.importCalls).toBe(2);
+    expect((await snapshot()).folders[0]).toMatchObject({ imported: 1, failed: 0, queued: 0 });
+  }, 15_000);
+
+  it('does not trash a source twice when its library is reopened during cleanup', async () => {
+    const root = runtime.root;
+    const otherRoot = path.join(runtime.temp, 'other-library');
+    const source = path.join(runtime.temp, 'source');
+    await Promise.all([mkdir(otherRoot), mkdir(source)]);
+    const file = path.join(source, 'one.png');
+    await makeImage(file);
+    await configure(source, 'trash');
+    await vi.waitFor(async () => expect((await snapshot()).folders[0]?.pending).toBe(1), { timeout: 6000 });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    runtime.trash.mockImplementation(async (original) => {
+      await gate;
+      await rm(original);
+    });
+    try {
+      await confirmPending();
+      await vi.waitFor(() => expect(runtime.trash).toHaveBeenCalledTimes(1), { timeout: 6000 });
+      runtime.root = otherRoot;
+      runtime.id = 'library-2';
+      expect((await snapshot()).folders).toHaveLength(0);
+      runtime.root = root;
+      runtime.id = 'library-1';
+      await rescanAutoImportFolder();
+      expect(runtime.trash).toHaveBeenCalledTimes(1);
+    } finally { release(); }
+    await vi.waitFor(() => {
+      const state = openLibraryDb(runtime.root).prepare('SELECT source_state FROM auto_import_jobs WHERE state = ?')
+        .get('imported') as { source_state: string };
+      expect(state.source_state).toBe('done');
+    }, { timeout: 6000 });
+    expect(runtime.trash).toHaveBeenCalledTimes(1);
+    expect((await snapshot()).folders[0]?.sourceErrors).toBe(0);
+    await expect(access(file)).rejects.toThrow();
+    await access(source);
+  }, 15_000);
+
+  it('pauses and cancels an active import after the current file, leaving every original untouched', async () => {
+    const source = path.join(runtime.temp, 'active');
+    await mkdir(source);
+    for (const name of ['one.png', 'two.png', 'three.png']) await makeImage(path.join(source, name));
+    await configure(source);
+    await vi.waitFor(async () => expect((await snapshot()).folders[0]?.pending).toBe(3), { timeout: 6000 });
+    let release!: () => void;
+    runtime.importGate = new Promise<void>((resolve) => { release = resolve; });
+    try {
+      await confirmPending();
+      await vi.waitFor(() => expect(runtime.importCalls).toBe(1));
+      expect(await action({ type: 'enable', enabled: false })).toEqual({ ok: true });
+    } finally {
+      runtime.importGate = null;
+      release();
+    }
+    await vi.waitFor(async () => {
+      expect(cards()).toHaveLength(1);
+      expect(await snapshot()).toMatchObject({ enabled: false, running: false, progress: { current: 1, total: 3 } });
+    }, { timeout: 6000 });
+    runtime.importGate = new Promise<void>((resolve) => { release = resolve; });
+    try {
+      expect(await action({ type: 'enable', enabled: true })).toEqual({ ok: true });
+      await vi.waitFor(() => expect(runtime.importCalls).toBe(2));
+      expect(await action({ type: 'cancel' })).toEqual({ ok: true });
+    } finally {
+      runtime.importGate = null;
+      release();
+    }
+    await vi.waitFor(async () => {
+      expect(cards()).toHaveLength(2);
+      expect((await snapshot()).progress).toBeNull();
+    }, { timeout: 6000 });
+    expect(runtime.importCalls).toBe(2);
+    await rescanAutoImportFolder();
+    expect((await snapshot()).folders[0]?.pending).toBe(0);
+    for (const name of ['one.png', 'two.png', 'three.png']) await access(path.join(source, name));
+    expect(runtime.trash).not.toHaveBeenCalled();
+  }, 20_000);
+
+  it('supports 400 independent watched folders, path replacement and removal', async () => {
+    const db = openLibraryDb(runtime.root);
+    await snapshot();
+    const folders = Array.from({ length: 400 }, (_, index) => ({
+      id: 'folder-' + index, name: 'Folder ' + index, path: path.join(runtime.temp, 'source-' + index),
+      enabled: index < 398, sourceAction: 'keep' as const, tagIds: [], collectionIds: []
+    }));
+    for (let offset = 0; offset < folders.length; offset += 40) {
+      await Promise.all(folders.slice(offset, offset + 40).map((folder) => mkdir(folder.path)));
+    }
+    await Promise.all([makeImage(path.join(folders[0]!.path, 'one.png')), makeImage(path.join(folders[399]!.path, 'disabled.png'))]);
+    db.transaction(() => { for (const folder of folders) saveAutoImportFolder(db, folder); })();
+    await action({ type: 'enable', enabled: true });
+    await rescanAutoImportFolder();
+    await vi.waitFor(async () => expect((await snapshot()).folders[0]?.pending).toBe(1), { timeout: 6000 });
+    let result = await snapshot();
+    expect(result.folders).toHaveLength(400);
+    expect(result.folders[399]?.pending).toBe(0);
+    expect(await action({ type: 'save-folder', folder: { ...folders[0]!, id: undefined } })).toMatchObject({ ok: false });
+    expect(await action({ type: 'save-folder', folder: { ...folders[0]!, id: undefined, path: runtime.root } })).toMatchObject({ ok: false });
+    const replacement = path.join(runtime.temp, 'replacement');
+    await mkdir(replacement);
+    expect(await action({ type: 'save-folder', folder: { ...folders[0]!, path: replacement } })).toEqual({ ok: true });
+    await rescanAutoImportFolder();
+    expect((await snapshot()).folders[0]).toMatchObject({ path: replacement, pending: 0 });
+    expect(await action({ type: 'remove-folder', id: folders[0]!.id })).toEqual({ ok: true });
+    result = await snapshot();
+    expect(result.folders).toHaveLength(399);
+    await access(path.join(folders[0]!.path, 'one.png'));
+    await access(replacement);
+  }, 30_000);
 });

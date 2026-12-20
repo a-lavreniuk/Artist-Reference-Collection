@@ -6,6 +6,7 @@ export type ContextMenuItemProps = {
   label: string;
   /** Визуальная замена текста строки; label остаётся для скринридера. */
   labelNode?: ReactNode;
+  variant?: 'danger';
   iconClass?: string;
   shortcut?: string;
   counter?: string | number;
@@ -64,6 +65,7 @@ function renderSlot(slot: ContextMenuSlot, props: ContextMenuItemProps) {
 export default function ContextMenuItem({
   label,
   labelNode,
+  variant,
   iconClass,
   shortcut,
   counter,
@@ -80,7 +82,7 @@ export default function ContextMenuItem({
     <button
       type="button"
       role="menuitem"
-      className={`context-menu__item${disabled ? ' is-disabled' : ''}`}
+      className={`context-menu__item${variant === 'danger' ? ' context-menu__item--danger' : ''}${disabled ? ' is-disabled' : ''}`}
       data-context-menu-key={menuKey}
       disabled={disabled || loading}
       {...(labelNode ? { 'aria-label': label } : {})}

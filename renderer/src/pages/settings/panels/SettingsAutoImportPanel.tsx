@@ -233,7 +233,7 @@ function FolderCard({ folder, tags, collections, enabled, busy, run, onEdit }: {
     { type: 'item', key: 'scan', label: 'Сканировать снова', iconClass: 'arc-icon-refresh', disabled: !active,
       onSelect: () => run({ type: 'scan', ids: [folder.id] }) },
     { type: 'item', key: 'remove', label: 'Убрать из автоимпорта',
-      labelNode: <span className="arc-auto-import-error">Убрать из автоимпорта</span>,
+      variant: 'danger',
       onSelect: () => run({ type: 'remove-folder', id: folder.id }) }
   ];
   const showDetails = folder.tagIds.length > 0 || folder.collectionIds.length > 0 || errors.length > 0;

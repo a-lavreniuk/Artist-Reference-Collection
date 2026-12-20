@@ -31,6 +31,7 @@ type FolderWatch = {
   watcher?: FSWatcher;
   timer?: ReturnType<typeof setTimeout>;
   scan?: Promise<void>;
+  rescanRequested?: boolean;
   scannedAt: number;
   identity?: string;
 };
@@ -50,6 +51,8 @@ let polling: ReturnType<typeof setInterval> | undefined;
 let notifyTimer: ReturnType<typeof setTimeout> | undefined;
 let registered = false;
 const deferredReviews = new Set<string>();
+const workersByRoot = new Map<string, Promise<void>>();
+const cleanupsByRoot = new Map<string, Promise<void>>();
 
 function notifyChanged(cardsChanged = false): void {
   if (cardsChanged) {
@@ -233,7 +236,14 @@ async function scanFolder(
     }
   }
   const finalIdentity = await folderIdentity(current.root, folder.path).catch(() => null);
-  if (!isCurrent(current) || current.watches.get(folder.id) !== entry || identity !== finalIdentity || isMaintenanceLocked()) return;
+  if (!isCurrent(current) || current.watches.get(folder.id) !== entry || isMaintenanceLocked()) return;
+  if (identity !== finalIdentity) {
+    entry.available = false;
+    entry.watcher?.close();
+    entry.watcher = undefined;
+    if (finalIdentity) scheduleScan(current, folder.id, entry);
+    return;
+  }
   const db = sessionDb(current);
   const latest = listAutoImportFolders(db).find(({ id }) => id === folder.id);
   if (!latest || !latest.enabled || latest.path !== folder.path || !autoImportSettings(db).enabled) return;
@@ -275,11 +285,19 @@ async function refreshWatchers(current: Session | undefined, scanIds?: ReadonlyS
       }
       if (!isCurrent(current) || current.watches.get(folder.id) !== entry || isMaintenanceLocked()) return;
       if (entry.scan) {
-        if (!retryCancelled) return entry.scan;
+        if (!retryCancelled) {
+          if (scanIds) entry.rescanRequested = true;
+          return entry.scan;
+        }
         await entry.scan;
+        if (!isCurrent(current) || current.watches.get(folder.id) !== entry || isMaintenanceLocked()) return;
       }
       entry.scan = scanFolder(current, folder, entry, retryCancelled).finally(() => {
         entry.scan = undefined;
+        if (entry.rescanRequested && isCurrent(current) && current.watches.get(folder.id) === entry) {
+          entry.rescanRequested = false;
+          scheduleScan(current, folder.id, entry);
+        }
         notifyChanged();
       });
       return entry.scan;
@@ -310,9 +328,19 @@ async function processSources(current: Session, jobs: AutoImportJob[]): Promise<
       await assertSameFile(current, job);
       const signature = JSON.parse(job.signature) as string[];
       if (signature[1] === '0' || signature[2] === '0') throw new Error('Не удалось подтвердить экземпляр файла');
+      if (!isCurrent(current) || isMaintenanceLocked()) return;
       await shell.trashItem(job.path);
     } catch (reason) {
       error = reason instanceof Error ? reason.message : String(reason);
+      if ((reason as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        const [expectedIdentity] = JSON.parse(job.signature) as string[];
+        const [actualIdentity, missing] = await Promise.all([
+          folderIdentity(current.root, job.folder_path).catch(() => null),
+          lstat(job.path).then(() => false, (failure: NodeJS.ErrnoException) => failure.code === 'ENOENT')
+        ]);
+        // The original may already have been removed while a previous session was closing.
+        if (actualIdentity === expectedIdentity && missing) error = null;
+      }
     }
     if (!isCurrent(current) || isMaintenanceLocked()) return;
     sessionDb(current).prepare('UPDATE auto_import_jobs SET source_state = ?, error = ? WHERE id = ?')
@@ -431,7 +459,16 @@ async function reportImported(current: Session, ids: string[]): Promise<void> {
 function startCleanup(current: Session): void {
   if (current.cleanup || !isCurrent(current) || isMaintenanceLocked()) return;
   current.cleanup = true;
-  background(async () => {
+  const root = pathKey(current.root);
+  const previous = cleanupsByRoot.get(root);
+  if (previous) {
+    void previous.finally(() => {
+      current.cleanup = false;
+      if (isCurrent(current)) startCleanup(current);
+    });
+    return;
+  }
+  const cleanup = (async () => {
     try {
       while (isCurrent(current) && !isMaintenanceLocked()) {
         const jobs = sessionDb(current).prepare("SELECT * FROM auto_import_jobs WHERE source_state = 'trash' LIMIT 16")
@@ -439,11 +476,16 @@ function startCleanup(current: Session): void {
         if (!jobs.length) break;
         await processSources(current, jobs);
       }
+    } catch (error) {
+      console.error('Auto-import cleanup:', error);
     } finally {
       current.cleanup = false;
       notifyChanged();
     }
+  })().finally(() => {
+    if (cleanupsByRoot.get(root) === cleanup) cleanupsByRoot.delete(root);
   });
+  cleanupsByRoot.set(root, cleanup);
 }
 
 function startWorker(current: Session): void {
@@ -452,8 +494,24 @@ function startWorker(current: Session): void {
   startCleanup(current);
   if (!db.prepare("SELECT 1 FROM auto_import_jobs WHERE state = 'queued' LIMIT 1").get()) return;
   if (autoImportSettings(db).paused || !autoImportSettings(db).enabled || current.waitingForSpace) return;
-  current.worker = runWorker(current).catch((error: unknown) => console.error('Auto-import worker:', error))
-    .finally(() => { current.worker = undefined; notifyChanged(); });
+  const root = pathKey(current.root);
+  const previous = workersByRoot.get(root);
+  if (previous) {
+    // A previous session may still be unwinding a copy to the same card directory.
+    current.worker = previous.finally(() => {
+      current.worker = undefined;
+      if (isCurrent(current)) startWorker(current);
+    });
+    return;
+  }
+  const worker = runWorker(current).catch((error: unknown) => console.error('Auto-import worker:', error))
+    .finally(() => {
+      if (workersByRoot.get(root) === worker) workersByRoot.delete(root);
+      current.worker = undefined;
+      notifyChanged();
+    });
+  workersByRoot.set(root, worker);
+  current.worker = worker;
 }
 
 export function restartAutoImportWatcher(): void {
@@ -710,6 +768,9 @@ async function handleAction(action: AutoImportAction): Promise<void> {
             ? { ...autoImportAssignment(folder), sourceAction: previous.sourceAction }
             : previous;
           const assignment = action.type === 'resolve-assignments' ? validAssignment(db, current, settings) : previous;
+          if (action.type === 'resolve-assignments' && action.useCurrentSettings && assignmentChanged(settings, assignment)) {
+            throw new Error('Сначала обновите метки и коллекции в настройках папки');
+          }
           update.run(JSON.stringify(assignment), batch, job.id);
         }
       })();

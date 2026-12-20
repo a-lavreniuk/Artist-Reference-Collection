@@ -2,7 +2,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import type { AutoImportSnapshot } from '@arc-main-shared/autoImport';
 
 let snapshot: AutoImportSnapshot | null = null;
-let fetching = false;
+let fetching: Promise<void> | null = null;
 let dirty = false;
 let generation = 0;
 const listeners = new Set<() => void>();
@@ -12,25 +12,29 @@ function publish(value: AutoImportSnapshot | null): void {
   for (const listener of listeners) listener();
 }
 
-export async function refreshAutoImportSnapshot(): Promise<void> {
-  if (!window.arc?.autoImportSnapshot) return;
-  if (fetching) {
-    dirty = true;
-    return;
-  }
-  fetching = true;
-  try {
-    do {
-      dirty = false;
-      const requestGeneration = generation;
-      const value = await window.arc.autoImportSnapshot();
-      if (requestGeneration === generation) publish(value);
-    } while (dirty);
-  } catch {
-    // Keep the last snapshot on a transient IPC failure.
-  } finally {
-    fetching = false;
-  }
+export function refreshAutoImportSnapshot(): Promise<void> {
+  const arc = window.arc;
+  const readSnapshot = arc?.autoImportSnapshot;
+  if (!readSnapshot) return Promise.resolve();
+  dirty = true;
+  if (fetching) return fetching;
+  fetching = Promise.resolve().then(async () => {
+    try {
+      do {
+        dirty = false;
+        const requestGeneration = generation;
+        try {
+          const value = await readSnapshot.call(arc);
+          if (requestGeneration === generation) publish(value);
+        } catch {
+          // Keep the last snapshot on a transient IPC failure.
+        }
+      } while (dirty);
+    } finally {
+      fetching = null;
+    }
+  });
+  return fetching;
 }
 
 function subscribe(listener: () => void): () => void {

@@ -2004,6 +2004,34 @@ button.input {
   color: var(--menu-row-counter-hover);
 }
 
+/* Semantic destructive row on the menu's raised surface. */
+.context-menu__item--danger {
+  --menu-row-label-default: var(--font-danger-primary-default);
+  --menu-row-label-hover: var(--text-elev-primary);
+  --menu-row-fill-hover: var(--button-danger-hover);
+  --menu-row-icon-default: var(--icons-danger-default);
+  --menu-row-icon-hover: var(--icons-black-bg-hover);
+  --menu-row-counter-default: var(--font-danger-secondary-default);
+  --menu-row-counter-hover: var(--text-elev-primary);
+}
+
+.context-menu__item--danger:focus-visible:not(:disabled):not(.is-disabled) .context-menu__item-inner {
+  background: var(--menu-row-fill-hover);
+  color: var(--menu-row-label-hover);
+}
+
+.context-menu__item--danger:focus-visible:not(:disabled):not(.is-disabled) :is(.context-menu__item-icon, .context-menu__item-check) {
+  color: var(--menu-row-icon-hover);
+}
+
+.context-menu__item--danger:disabled,
+.context-menu__item--danger.is-disabled {
+  --menu-row-label-default: var(--font-danger-primary-disabled);
+  --menu-row-icon-default: var(--icons-danger-disabled);
+  --menu-row-counter-default: var(--font-danger-secondary-disabled);
+  opacity: 1;
+}
+
 .context-menu__item:focus-visible {
   outline: none;
 }
@@ -5660,7 +5688,7 @@ body[data-elevation="raised"],
   top: 18.75%;
   bottom: 18.75%;
   border-radius: 10px;
-  border: 1px solid var(--icons-white-default);
+  border: 1px solid var(--icons-black-bg-default);
   background: transparent;
   box-sizing: border-box;
   transition:
@@ -5675,7 +5703,7 @@ body[data-elevation="raised"],
   left: 12.5%;
   right: 37.5%;
   border-radius: 10px;
-  border: 1px solid var(--icons-white-default);
+  border: 1px solid var(--icons-black-bg-default);
   background: transparent;
   box-sizing: border-box;
   transition:
@@ -5687,22 +5715,24 @@ body[data-elevation="raised"],
 
 .arc-toggle--on .arc-toggle__track {
   border-color: transparent;
-  background: var(--brand-550);
+  background: var(--background-brand-default);
 }
 
 .arc-toggle--on .arc-toggle__thumb {
   left: 37.5%;
   right: 12.5%;
   border-color: transparent;
-  background: var(--brand-50);
+  background: var(--icons-black-bg-hover);
 }
 
-.arc-toggle:hover:not(:disabled):not(.arc-toggle--disabled) .arc-toggle__track {
-  border-color: var(--icons-white-hover);
+.arc-toggle:not(.arc-toggle--on):hover:not(:disabled):not(.arc-toggle--disabled) :is(.arc-toggle__track, .arc-toggle__thumb),
+.arc-settings-check-row:hover:not(:disabled) .arc-toggle:not(.arc-toggle--on):not(.arc-toggle--disabled) :is(.arc-toggle__track, .arc-toggle__thumb) {
+  border-color: var(--icons-black-bg-hover);
 }
 
-.arc-toggle:hover:not(:disabled):not(.arc-toggle--disabled).arc-toggle--on .arc-toggle__track {
-  background: var(--brand-600);
+.arc-toggle--on:hover:not(:disabled):not(.arc-toggle--disabled) .arc-toggle__track,
+.arc-settings-check-row:hover:not(:disabled) .arc-toggle--on:not(.arc-toggle--disabled) .arc-toggle__track {
+  background: var(--background-brand-hover);
   border-color: transparent;
 }
 
@@ -5715,7 +5745,21 @@ body[data-elevation="raised"],
 .arc-toggle--disabled,
 .arc-toggle:disabled {
   cursor: not-allowed;
-  opacity: var(--opacity-disabled, 0.4);
+}
+
+.arc-toggle--disabled:not(.arc-toggle--on) :is(.arc-toggle__track, .arc-toggle__thumb),
+.arc-toggle:disabled:not(.arc-toggle--on) :is(.arc-toggle__track, .arc-toggle__thumb) {
+  border-color: var(--icons-black-bg-disabled);
+}
+
+.arc-toggle--disabled.arc-toggle--on .arc-toggle__track,
+.arc-toggle--on:disabled .arc-toggle__track {
+  background: var(--btn-brand-fill-disabled);
+}
+
+.arc-toggle--disabled.arc-toggle--on .arc-toggle__thumb,
+.arc-toggle--on:disabled .arc-toggle__thumb {
+  background: var(--icons-black-bg-disabled);
 }
 
 .arc-toggle--decorative {

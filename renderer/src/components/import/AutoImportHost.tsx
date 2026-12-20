@@ -53,7 +53,7 @@ function ReviewToast({ count, busy, onConfirm, onCancel }: {
   );
 }
 
-function AutoImportNotifications({ snapshot }: { snapshot: AutoImportSnapshot }) {
+export function AutoImportNotifications({ snapshot }: { snapshot: AutoImportSnapshot }) {
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [sourceRetry, setSourceRetry] = useState(0);
@@ -61,7 +61,12 @@ function AutoImportNotifications({ snapshot }: { snapshot: AutoImportSnapshot })
   const folders = snapshot.folders.filter((folder) => folder.enabled && folder.available && !folder.invalidAssignment && folder.pending > 0);
   const count = folders.reduce((sum, folder) => sum + folder.pending, 0);
   const progress = snapshot.progress;
-  const source = progress ? undefined : snapshot.sourceRequests[0];
+  const waitingForFolder = !!progress && !snapshot.running &&
+    !snapshot.folders.some((folder) => folder.enabled && folder.available && folder.queued);
+  const canReview = snapshot.enabled && !snapshot.reviewDeferred && count > 0 &&
+    (!progress || (waitingForFolder && !snapshot.paused && !snapshot.waitingForSpace));
+  const queueStopped = !snapshot.running && (waitingForFolder || !snapshot.enabled || snapshot.paused || snapshot.waitingForSpace);
+  const source = !progress || queueStopped ? snapshot.sourceRequests[0] : undefined;
   const showSource = useSourceDialogSlot(!!source);
 
   async function run(action: AutoImportCommand) {
@@ -86,12 +91,12 @@ function AutoImportNotifications({ snapshot }: { snapshot: AutoImportSnapshot })
 
   const status = !snapshot.enabled || snapshot.paused ? 'Автоимпорт приостановлен'
     : snapshot.waitingForSpace ? 'На диске недостаточно места'
-      : !snapshot.running && !snapshot.folders.some((folder) => folder.enabled && folder.available && folder.queued)
+      : waitingForFolder
         ? 'Ожидание папки…' : undefined;
 
   return (
     <>
-      {progress ? <ImportQueueToast
+      {progress && <ImportQueueToast
         hostClassName="arc-auto-import-toast-host"
         progress={{ ...progress, etaMs: null, cancelling }}
         status={status}
@@ -101,7 +106,8 @@ function AutoImportNotifications({ snapshot }: { snapshot: AutoImportSnapshot })
           if (busy) return;
           setCancelling(true);
           void run({ type: 'cancel' });
-        }} /> : snapshot.enabled && !snapshot.reviewDeferred && count > 0 && (
+        }} />}
+      {canReview && (
         <ReviewToast count={count} busy={busy}
           onCancel={() => void run({ type: 'defer-review' })}
           onConfirm={() => void run({ type: 'confirm', folders: folders.map(({ id, pendingToken }) => ({ id, token: pendingToken })) })} />

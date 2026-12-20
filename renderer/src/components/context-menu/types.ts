@@ -14,6 +14,7 @@ export type ContextMenuRow =
        * Только доверенная статичная разметка UI — не подставлять пользовательский контент.
        */
       labelNode?: ReactNode;
+      variant?: 'danger';
       iconClass?: string;
       shortcut?: string;
       counter?: string | number;

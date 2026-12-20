@@ -6771,6 +6771,14 @@ html.arc-onboarding-page,
   opacity: 0.45;
 }
 
+.arc-settings-check-row[role="switch"]:disabled {
+  opacity: 1;
+}
+
+.arc-settings-check-row[role="switch"]:disabled .arc-settings-check-row__label {
+  color: var(--typography-black-bg-primary-disabled);
+}
+
 .arc-settings-check-row__control {
   flex-shrink: 0;
   display: inline-flex;
@@ -7661,22 +7669,39 @@ html[data-theme="light"] .arc-settings-ai-model-card__actions .btn-group-ds .btn
 
 .arc-auto-import-toast-host .arc-auto-import-toast-outline {
   --button-outline-border-default: var(--font-white-primary-default);
-  --button-outline-border-hover: var(--font-white-primary-default);
+  --button-outline-border-hover: var(--font-white-primary-hover);
+  --button-outline-border-disabled: var(--font-white-primary-disabled);
+  --button-outline-default: transparent;
+  --button-outline-hover: var(--btn-primary-fill-hover);
+  --button-outline-disabled: transparent;
   --btn-secondary-value-default: var(--font-white-primary-default);
-  --btn-secondary-value-hover: var(--font-white-primary-default);
-  --btn-secondary-value-focus: var(--font-white-primary-default);
+  --btn-secondary-value-hover: var(--font-white-primary-hover);
+  --btn-secondary-value-focus: var(--font-white-primary-hover);
+  --btn-secondary-value-disabled: var(--font-white-primary-disabled);
 }
 
-body:has(.arc-import-queue-toast-host:not(.arc-auto-import-toast-host)) .arc-auto-import-toast-host {
-  bottom: calc(var(--s-3) + 40px + var(--s-2));
+body:has(.arc-import-queue-toast-host:not(.arc-auto-import-toast-host)) {
+  --arc-manual-import-toast-offset: calc(40px + var(--s-2));
+}
+
+body:has(.arc-import-queue-toast-host.arc-auto-import-toast-host) {
+  --arc-auto-import-progress-offset: calc(40px + var(--s-2));
+}
+
+body:has(.arc-auto-import-toast-host:not(.arc-import-queue-toast-host)) {
+  --arc-auto-import-review-offset: calc(40px + var(--s-2));
+}
+
+.arc-auto-import-toast-host {
+  bottom: calc(var(--s-3) + var(--arc-manual-import-toast-offset, 0px));
+}
+
+.arc-auto-import-toast-host:not(.arc-import-queue-toast-host) {
+  bottom: calc(var(--s-3) + var(--arc-manual-import-toast-offset, 0px) + var(--arc-auto-import-progress-offset, 0px));
 }
 
 body:has(.arc-auto-import-toast-host) .demo-alert-stack {
-  bottom: calc(var(--s-3) + 40px + var(--s-2));
-}
-
-body:has(.arc-auto-import-toast-host):has(.arc-import-queue-toast-host:not(.arc-auto-import-toast-host)) .demo-alert-stack {
-  bottom: calc(var(--s-3) + (40px + var(--s-2)) * 2);
+  bottom: calc(var(--s-3) + var(--arc-manual-import-toast-offset, 0px) + var(--arc-auto-import-progress-offset, 0px) + var(--arc-auto-import-review-offset, 0px));
 }
 
 .arc-settings-block__title {

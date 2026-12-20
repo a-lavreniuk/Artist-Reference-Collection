@@ -4,7 +4,12 @@
  */
 import { renderToString } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { AutoImportSnapshot, AutoImportFolderStatus } from '@arc-main-shared/autoImport';
+import { AutoImportNotifications } from '../components/import/AutoImportHost';
+import ContextMenuItem from '../components/context-menu/ContextMenuItem';
+import ArcToggle from '../components/settings/ArcToggle';
+import { refreshAutoImportSnapshot } from '../hooks/useAutoImportSnapshot';
 import type { CardRecord } from '../services/db';
 import MasonryGrid from '../components/masonry/MasonryGrid';
 import GalleryCardTile from '../components/gallery/GalleryCardTile';
@@ -59,6 +64,59 @@ const stubVideoCard: CardRecord = {
 };
 
 describe('renderer UI smoke', () => {
+  it('auto-import offers new files even when a different folder cannot finish its queue', () => {
+    const folder: AutoImportFolderStatus = {
+      id: 'waiting', path: 'D:/waiting', enabled: false, tagIds: [], collectionIds: [],
+      sourceAction: 'keep', available: false, pending: 0, pendingBytes: 0, pendingToken: '',
+      pendingNames: [], queued: 1, imported: 0, failed: 0, blocked: 0, sourceErrors: 0, invalidAssignment: false
+    };
+    const snapshot: AutoImportSnapshot = {
+      libraryId: 'smoke', enabled: true, paused: false, scanning: false, running: false,
+      folders: [folder, { ...folder, id: 'ready', available: true, enabled: true,
+        path: 'D:/ready', queued: 0, pending: 2 }],
+      freeBytes: null, sourceRequests: [], recentErrors: [], waitingForSpace: false,
+      reviewDeferred: false, progress: { current: 0, total: 1 }
+    };
+    const html = renderToString(<AutoImportNotifications snapshot={snapshot} />);
+    expect(html).toContain('Ожидание папки…');
+    expect(html).toContain('В папках автоимпорта найдено');
+    const disabled = renderToString(<AutoImportNotifications snapshot={{ ...snapshot, enabled: false }} />);
+    expect(disabled).toContain('Автоимпорт приостановлен');
+    expect(disabled).not.toContain('В папках автоимпорта найдено');
+  });
+
+  it('auto-import controls expose semantic destructive and disabled states', () => {
+    const html = renderToString(<>
+      <ContextMenuItem label="Убрать из автоимпорта" variant="danger" />
+      <ArcToggle pressed={false} aria-label="Отслеживать папку" />
+      <ArcToggle pressed disabled />
+    </>);
+    expect(html).toContain('context-menu__item--danger');
+    expect(html).toContain('aria-checked="false"');
+    expect(html).toContain('arc-toggle--on arc-toggle--disabled');
+    expect(html).toContain('disabled=""');
+  });
+
+  it('waits for the newest snapshot when an action completes during an earlier snapshot request', async () => {
+    let finish!: (value: null) => void;
+    const initialRequest = new Promise<null>((resolve) => { finish = resolve; });
+    const api = vi.fn().mockReturnValueOnce(initialRequest).mockResolvedValue(null);
+    const previousWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window: unknown }).window = { arc: { autoImportSnapshot: api } };
+    try {
+      const first = refreshAutoImportSnapshot();
+      await Promise.resolve();
+      const afterAction = refreshAutoImportSnapshot();
+      expect(afterAction).toBe(first);
+      finish(null);
+      await afterAction;
+      expect(api).toHaveBeenCalledTimes(2);
+    } finally {
+      if (previousWindow === undefined) Reflect.deleteProperty(globalThis, 'window');
+      else (globalThis as { window: unknown }).window = previousWindow;
+    }
+  });
+
   it('GalleryTrashHeader renders without throw', () => {
     withBrowserWindowStub(() => {
       expect(() =>
