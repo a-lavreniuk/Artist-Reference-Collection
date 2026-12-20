@@ -2953,6 +2953,17 @@ body.arc-card-detail-open .arc-app-outlet {
   pointer-events: auto;
 }
 
+.arc-add-tags-picker--with-footer {
+  display: grid;
+  grid-template-columns: 223px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
+.arc-add-tags-picker--with-footer > .arc-modal__footer {
+  grid-column: 1 / -1;
+  background: var(--panel-bg);
+}
+
 .arc-add-tags-picker__sidebar {
   display: flex;
   flex-direction: column;

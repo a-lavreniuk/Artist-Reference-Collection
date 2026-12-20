@@ -81,12 +81,14 @@ function AddChipButton({ label, onClick }: { label: string; onClick: () => void 
 }
 
 function Tags({ ids, onSet, onClose }: { ids: string[]; onSet: (ids: string[]) => void; onClose: () => void }) {
+  const [pickedIds, setPickedIds] = useState(ids);
   return (
     <TagPickerPanel panelId="auto-import-tags" ariaLabel="Метки автоимпорта" onClose={onClose}
-      onTagCreated={(id) => onSet([...new Set([...ids, id])])} hydrateKey={ids}
+      onApply={() => onSet(pickedIds)}
+      onTagCreated={(id) => setPickedIds((prev) => [...new Set([...prev, id])])} hydrateKey={pickedIds}
       renderTagChip={(tag, category) => (
-        <TagChipToggleWithTooltip tag={tag} categoryColorHex={category.colorHex}
-          selected={ids.includes(tag.id)} onToggle={() => onSet(toggled(ids, tag.id))} />
+        <TagChipToggleWithTooltip key={tag.id} tag={tag} categoryColorHex={category.colorHex}
+          selected={pickedIds.includes(tag.id)} onToggle={() => setPickedIds((prev) => toggled(prev, tag.id))} />
       )} />
   );
 }

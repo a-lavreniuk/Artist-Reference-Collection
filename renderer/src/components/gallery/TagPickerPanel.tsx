@@ -34,6 +34,7 @@ import {
 
 const TAGS_PICKER_MIN_WIDTH = 690;
 const TAGS_PICKER_MIN_HEIGHT = 400;
+const TAGS_PICKER_WITH_FOOTER_MIN_HEIGHT = 456;
 const TAGS_PICKER_MOVE_ALLOW = [
   '.arc-add-tags-picker__sidebar-head',
   '.arc-add-tags-picker__sidebar-foot',
@@ -49,6 +50,8 @@ type Props = {
   panelId: string;
   ariaLabel: string;
   onClose: () => void;
+  /** Shows a confirmation footer for callers that keep a temporary selection. */
+  onApply?: () => void;
   renderTagChip: (tag: TagRecord, category: CategoryRecord) => ReactNode;
   onTagCreated: (tagId: string) => void | Promise<void>;
   /** Строка над поиском: контекст выборки (например, число выбранных карточек). */
@@ -91,12 +94,14 @@ export default function TagPickerPanel({
   panelId,
   ariaLabel,
   onClose,
+  onApply,
   renderTagChip,
   onTagCreated,
   contextNote,
   hydrateKey
 }: Props) {
   const tagSearchInputRef = useRef<HTMLInputElement>(null);
+  const minHeight = onApply ? TAGS_PICKER_WITH_FOOTER_MIN_HEIGHT : TAGS_PICKER_MIN_HEIGHT;
   const {
     panelRef,
     style: panelStyle,
@@ -108,9 +113,9 @@ export default function TagPickerPanel({
   } = useFloatingPanelGeometry({
     panelId,
     defaultWidth: TAGS_PICKER_MIN_WIDTH,
-    defaultHeight: TAGS_PICKER_MIN_HEIGHT,
+    defaultHeight: minHeight,
     minWidth: TAGS_PICKER_MIN_WIDTH,
-    minHeight: TAGS_PICKER_MIN_HEIGHT,
+    minHeight,
     resizable: true,
     moveAllowSelectors: TAGS_PICKER_MOVE_ALLOW,
     scrollBlockSelectors: TAGS_PICKER_SCROLL_BLOCK
@@ -222,11 +227,11 @@ export default function TagPickerPanel({
       className="arc-add-tags-picker-host"
       hostClassName="arc-modal-host--card-detail-nested"
     >
-      {() => (
+      {({ requestClose }) => (
         <>
           <div
             ref={panelRef}
-            className="arc-add-tags-picker"
+            className={`arc-add-tags-picker${onApply ? ' arc-add-tags-picker--with-footer' : ''}`}
             role="dialog"
             aria-modal="true"
             aria-label={ariaLabel}
@@ -382,6 +387,20 @@ export default function TagPickerPanel({
             </div>
           </div>
         </div>
+        {onApply ? (
+          <footer className="arc-modal__footer arc-modal__footer--actions-2 arc-ui-kit-scope elevation-raised"
+            data-elevation="raised" data-typo-tone="white" data-btn-size="s">
+            <button type="button" className="btn btn-outline btn-ds" onClick={requestClose}>
+              <span className="btn-ds__value">Отмена</span>
+            </button>
+            <button type="button" className="btn btn-brand btn-ds" onClick={() => {
+              onApply();
+              requestClose();
+            }}>
+              <span className="btn-ds__value">Применить</span>
+            </button>
+          </footer>
+        ) : null}
           </div>
 
           {tagModal ? (
