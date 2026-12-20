@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import type { AutoImportCommand, AutoImportSnapshot } from '../shared/autoImport';
+import type { AutoImportCommand, AutoImportErrorPage, AutoImportErrorQuery, AutoImportSnapshot } from '../shared/autoImport';
 
 const runtime = vi.hoisted(() => ({
   root: '',
@@ -87,7 +87,7 @@ vi.mock('../duplicateScanService', () => ({
 import { registerAutoImportIpc, rescanAutoImportFolder, stopAutoImportWatcher } from '../autoImportWatcher';
 import { closeLibraryDb, openLibraryDb } from '../storage/db';
 import { closeTagCatalogDb } from '../storage/tagCatalog';
-import { saveAutoImportFolder } from '../storage/autoImportStore';
+import { recordAutoImportError, resolveAutoImportError, saveAutoImportFolder } from '../storage/autoImportStore';
 import { resolveFfmpegExecutable } from '../ffmpeg';
 import { registerAutoImportTools } from '../mcp/tools/autoImportTools';
 import { createMcpRegisterContext } from '../mcp/tools/registerContext';
@@ -110,6 +110,12 @@ async function action(command: AutoImportCommand): Promise<{ ok: boolean; error?
 async function snapshot(): Promise<AutoImportSnapshot> {
   const handler = runtime.handlers.get('arc:auto-import-snapshot') as (() => Promise<AutoImportSnapshot>);
   return handler();
+}
+
+async function errorPage(query: Omit<AutoImportErrorQuery, 'libraryId'> = {}): Promise<AutoImportErrorPage> {
+  const handler = runtime.handlers.get('arc:auto-import-errors') as
+    ((event: null, request: AutoImportErrorQuery) => Promise<AutoImportErrorPage>);
+  return handler(null, { libraryId: runtime.id, ...query });
 }
 
 async function makeImage(destination: string): Promise<void> {
@@ -242,6 +248,35 @@ describe.skipIf(!supportsSqlite())('auto-import across filesystem, queue and car
       .toEqual({ ok: true });
     await vi.waitFor(async () => expect((await snapshot()).recentErrors[0]?.message).toContain('Исходник изменился'));
     expect(runtime.trash).not.toHaveBeenCalled();
+    const failed = (await errorPage({ activeOnly: true })).entries.find((entry) => entry.kind === 'sources')!;
+    expect(await action({ type: 'retry-error', errorId: failed.id })).toEqual({ ok: true });
+    await vi.waitFor(async () => expect((await errorPage({ activeOnly: true })).entries.some((entry) =>
+      entry.kind === 'sources' && entry.id !== failed.id)).toBe(true), { timeout: 6000 });
+    expect(await readFile(original, 'utf8')).toBe('replacement');
+    expect(runtime.trash).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it('records a confirmed file that changes before it can be imported', async () => {
+    const source = path.join(runtime.temp, 'changed-file');
+    await mkdir(source);
+    const file = path.join(source, 'one.png');
+    await makeImage(file);
+    await configure(source);
+    await vi.waitFor(async () => expect((await snapshot()).folders[0]?.pending).toBe(1), { timeout: 6000 });
+    await action({ type: 'pause' });
+    await confirmPending();
+    await rename(file, path.join(source, 'backup.old'));
+    await makeImage(file);
+    await rescanAutoImportFolder();
+    await vi.waitFor(async () => expect((await snapshot()).folders[0]?.pending).toBe(1), { timeout: 6000 });
+    const records = (await errorPage()).entries;
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ kind: 'changed', path: file, message: 'Файл изменился после подтверждения' });
+    expect(records[0]?.resolvedAt).toBeTruthy();
+    expect(cards()).toHaveLength(0);
+    await confirmPending();
+    await action({ type: 'resume' });
+    await vi.waitFor(() => expect(cards()).toHaveLength(1), { timeout: 6000 });
   }, 15_000);
 
   it('migrates the single source and only previews new direct files', async () => {
@@ -303,9 +338,13 @@ describe.skipIf(!supportsSqlite())('auto-import across filesystem, queue and car
     await rename(source, offline);
     await rescanAutoImportFolder();
     expect((await snapshot()).folders[0]?.available).toBe(false);
+    await rescanAutoImportFolder();
+    expect((await errorPage({ activeOnly: true })).entries).toMatchObject([{ kind: 'scan-folder', path: source, resolvedAt: null }]);
     await rename(offline, source);
     await rescanAutoImportFolder();
     expect((await snapshot()).folders[0]).toMatchObject({ available: true, pending: 0 });
+    expect((await errorPage({ activeOnly: true })).entries).toHaveLength(0);
+    expect((await errorPage()).entries[0]?.resolvedAt).toBeTruthy();
     expect(cards()).toHaveLength(1);
   }, 15_000);
 
@@ -508,13 +547,61 @@ describe.skipIf(!supportsSqlite())('auto-import across filesystem, queue and car
     await vi.waitFor(async () => expect((await snapshot()).folders[0]?.failed).toBe(1), { timeout: 6000 });
     expect(cards()).toHaveLength(0);
     expect(runtime.trash).not.toHaveBeenCalled();
+    const failure = (await errorPage({ activeOnly: true })).entries[0]!;
+    expect(failure).toMatchObject({ kind: 'import', path: file, message: 'Временная ошибка чтения', resolvedAt: null });
+    expect(failure.occurredAt).toBeTruthy();
     runtime.trash.mockRejectedValueOnce(Object.assign(new Error('Корзина недоступна'), { code: 'ENOENT' }));
-    expect(await action({ type: 'retry', ids: [(await snapshot()).folders[0]!.id] })).toEqual({ ok: true });
+    expect(await action({ type: 'retry-error', errorId: failure.id })).toEqual({ ok: true });
     await vi.waitFor(async () => expect((await snapshot()).folders[0]).toMatchObject({ failed: 0, imported: 1, sourceErrors: 1 }), { timeout: 6000 });
     expect(cards()).toHaveLength(1);
     await access(file);
     expect((await snapshot()).recentErrors[0]?.message).toBe('Корзина недоступна');
+    const sourceFailure = (await errorPage({ activeOnly: true })).entries[0]!;
+    expect(sourceFailure).toMatchObject({ kind: 'sources', path: file, message: 'Корзина недоступна' });
+    expect((await errorPage()).entries).toHaveLength(2);
+    runtime.trash.mockImplementation(async (original) => { await rm(original); });
+    expect(await action({ type: 'retry-error', errorId: sourceFailure.id })).toEqual({ ok: true });
+    await vi.waitFor(async () => {
+      expect((await snapshot()).folders[0]?.sourceErrors).toBe(0);
+      await expect(access(file)).rejects.toThrow();
+    }, { timeout: 6000 });
+    expect((await errorPage({ activeOnly: true })).entries).toHaveLength(0);
+    expect(await action({ type: 'retry-error', errorId: sourceFailure.id })).toMatchObject({ ok: false });
+    await expect(access(file)).rejects.toThrow();
+    stopAutoImportWatcher();
+    closeLibraryDb();
+    await rescanAutoImportFolder();
+    const history = (await errorPage()).entries;
+    expect(history.map(({ kind }) => kind)).toEqual(['sources', 'import']);
+    expect(history.every((entry) => !!entry.resolvedAt)).toBe(true);
   }, 15_000);
+
+  it('keeps error history across pages and migrates an older job without inventing a date', async () => {
+    const source = path.join(runtime.temp, 'journal');
+    await mkdir(source);
+    await configure(source);
+    const folder = (await snapshot()).folders[0]!;
+    const db = openLibraryDb(runtime.root);
+    for (let index = 0; index < 105; index += 1) {
+      const file = path.join(source, `${index}.png`);
+      recordAutoImportError(db, { folderId: folder.id, folderPath: source, path: file,
+        key: `test:${index}`, kind: 'scan-file', message: 'Ошибка чтения' });
+      if (index % 2 === 0) resolveAutoImportError(db, folder.id, `test:${index}`);
+    }
+    db.prepare(`INSERT INTO auto_import_jobs (id, folder_id, folder_path, path, signature, bytes, state, assignment, error)
+      VALUES (?, ?, ?, ?, '[]', 1, 'failed', '{}', 'Старая ошибка')`).run('legacy-job', folder.id, source, path.join(source, 'old.png'));
+    stopAutoImportWatcher();
+    closeLibraryDb();
+    const first = await errorPage({ folderId: folder.id });
+    expect(first.entries).toHaveLength(100);
+    expect(first.entries[0]).toMatchObject({ message: 'Старая ошибка', occurredAt: null });
+    const second = await errorPage({ folderId: folder.id, beforeId: first.nextBeforeId! });
+    expect(second.entries).toHaveLength(6);
+    expect(second.nextBeforeId).toBeNull();
+    expect(new Set([...first.entries, ...second.entries].map(({ id }) => id)).size).toBe(106);
+    expect((await errorPage({ folderId: folder.id, activeOnly: true })).entries).toHaveLength(53);
+    expect((await errorPage({ folderId: 'other' })).entries).toHaveLength(0);
+  });
 
   it('imports the current image and video formats through the same file queue', async () => {
     const source = path.join(runtime.temp, 'media-formats');
@@ -577,13 +664,16 @@ describe.skipIf(!supportsSqlite())('auto-import across filesystem, queue and car
     runtime.failDiskCheck = 1;
     expect(await confirmPending()).toMatchObject({ ok: false, error: 'Недостаточно места на диске' });
     expect((await snapshot()).folders[0]).toMatchObject({ pending: 1, queued: 0 });
+    expect((await errorPage({ activeOnly: true })).entries[0]).toMatchObject({ kind: 'space', jobId: null });
     runtime.failDiskCheck = 3;
     expect(await confirmPending()).toEqual({ ok: true });
     await vi.waitFor(async () => expect(await snapshot()).toMatchObject({ waitingForSpace: true, progress: { current: 0, total: 1 } }));
+    expect((await errorPage({ activeOnly: true })).entries[0]).toMatchObject({ kind: 'space' });
     expect(cards()).toHaveLength(0);
     expect(await action({ type: 'resume' })).toEqual({ ok: true });
     await vi.waitFor(() => expect(cards()).toHaveLength(1), { timeout: 6000 });
     expect((await snapshot()).progress).toBeNull();
+    expect((await errorPage({ activeOnly: true })).entries).toHaveLength(0);
   }, 15_000);
 
   it('keeps waiting work separate from other folders and preserves confirmed assignments until resolved', async () => {
@@ -725,6 +815,38 @@ describe.skipIf(!supportsSqlite())('auto-import across filesystem, queue and car
     expect((await snapshot()).folders[0]?.pending).toBe(0);
     for (const name of ['one.png', 'two.png', 'three.png']) await access(path.join(source, name));
     expect(runtime.trash).not.toHaveBeenCalled();
+  }, 20_000);
+
+  it('pauses the running queue without disabling scanning, survives restart, resumes and clears pause on cancellation', async () => {
+    const source = path.join(runtime.temp, 'pause-progress');
+    await mkdir(source);
+    for (const name of ['one.png', 'two.png', 'three.png']) await makeImage(path.join(source, name));
+    await configure(source);
+    await vi.waitFor(async () => expect((await snapshot()).folders[0]?.pending).toBe(3), { timeout: 6000 });
+    let release!: () => void;
+    runtime.importGate = new Promise<void>((resolve) => { release = resolve; });
+    try {
+      await confirmPending();
+      await vi.waitFor(() => expect(runtime.importCalls).toBe(1));
+      expect(await action({ type: 'pause' })).toEqual({ ok: true });
+      expect(await snapshot()).toMatchObject({ enabled: true, paused: true, running: true });
+    } finally { runtime.importGate = null; release(); }
+    await vi.waitFor(async () => expect(await snapshot()).toMatchObject({
+      enabled: true, paused: true, running: false, progress: { current: 1, total: 3 }
+    }), { timeout: 6000 });
+    await makeImage(path.join(source, 'four.png'));
+    await vi.waitFor(async () => expect((await snapshot()).folders[0]?.pending).toBe(1), { timeout: 6000 });
+    stopAutoImportWatcher();
+    closeLibraryDb();
+    await rescanAutoImportFolder();
+    expect((await snapshot()).paused).toBe(true);
+    expect(await action({ type: 'resume' })).toEqual({ ok: true });
+    await vi.waitFor(() => expect(cards()).toHaveLength(3), { timeout: 6000 });
+    expect((await snapshot()).paused).toBe(false);
+    await action({ type: 'pause' });
+    await confirmPending();
+    expect(await action({ type: 'cancel' })).toEqual({ ok: true });
+    expect(await snapshot()).toMatchObject({ paused: false, progress: null });
   }, 20_000);
 
   it('supports 400 independent watched folders, path replacement and removal', async () => {

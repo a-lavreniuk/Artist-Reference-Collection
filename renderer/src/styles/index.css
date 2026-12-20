@@ -7626,6 +7626,47 @@ html[data-theme="light"] .arc-settings-ai-model-card__actions .btn-group-ds .btn
   margin: 0;
 }
 
+.arc-auto-import-log-folder {
+  display: grid;
+  gap: var(--s-1);
+}
+
+.arc-auto-import-log-list {
+  padding: 0;
+  gap: 0;
+}
+
+.arc-auto-import-log-entry {
+  padding-block: var(--s-2);
+}
+
+.arc-auto-import-log-entry + .arc-auto-import-log-entry {
+  border-top: 1px solid var(--panel-border);
+}
+
+.arc-auto-import-log-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--s-1);
+}
+
+.arc-auto-import-log-actions {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.arc-auto-import-error-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s-2);
+}
+
+.arc-auto-import-journal-action {
+  margin-left: auto;
+}
+
 .arc-auto-import-path {
   overflow-wrap: anywhere;
 }

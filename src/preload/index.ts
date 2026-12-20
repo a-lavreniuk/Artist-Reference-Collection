@@ -543,6 +543,7 @@ contextBridge.exposeInMainWorld('arc', {
     ipcRenderer.invoke('arc:get-mcp-setup-package') as Promise<{ ok: true; text: string }>,
   autoImportRescan: () => ipcRenderer.invoke('arc:auto-import-rescan') as Promise<{ ok: true }>,
   autoImportSnapshot: () => ipcRenderer.invoke('arc:auto-import-snapshot'),
+  autoImportErrors: (query: unknown) => ipcRenderer.invoke('arc:auto-import-errors', query),
   autoImportAction: (action: unknown) => ipcRenderer.invoke('arc:auto-import-action', action),
   onAutoImportChanged: (cb: () => void) => {
     const fn = () => cb();

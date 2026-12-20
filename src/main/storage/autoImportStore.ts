@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import type { AutoImportAssignment, AutoImportFolder } from '../shared/autoImport';
+import type { AutoImportAssignment, AutoImportErrorEntry, AutoImportErrorKind, AutoImportErrorPage, AutoImportErrorQuery, AutoImportFolder } from '../shared/autoImport';
 
 type JobState = 'pending' | 'queued' | 'failed' | 'blocked' | 'cancelled' | 'obsolete' | 'imported' | 'settled';
 type SourceState = 'ask' | 'trash' | 'keep' | 'done' | 'error';
@@ -61,6 +61,20 @@ export function initAutoImportStore(
       job_id TEXT NOT NULL REFERENCES auto_import_jobs(id),
       PRIMARY KEY (folder_id, path)
     );
+    CREATE TABLE IF NOT EXISTS auto_import_errors (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      folder_id TEXT NOT NULL,
+      folder_path TEXT NOT NULL,
+      file_path TEXT NOT NULL,
+      error_key TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      message TEXT NOT NULL,
+      job_id TEXT,
+      occurred_at TEXT,
+      resolved_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS auto_import_errors_folder ON auto_import_errors(folder_id, id);
+    CREATE INDEX IF NOT EXISTS auto_import_errors_active ON auto_import_errors(folder_id, error_key) WHERE resolved_at IS NULL;
   `);
   const settingsColumns = db.prepare('PRAGMA table_info(auto_import_settings)').all() as Array<{ name: string }>;
   if (!settingsColumns.some(({ name }) => name === 'active_batch')) {
@@ -88,6 +102,16 @@ export function initAutoImportStore(
       const batch = beginAutoImportBatch(db);
       db.prepare("UPDATE auto_import_jobs SET batch_id = ? WHERE state = 'queued' AND batch_id IS NULL").run(batch);
     }
+    // Older versions saved only the most recent error on the job, without a timestamp.
+    db.prepare(`INSERT INTO auto_import_errors (folder_id, folder_path, file_path, error_key, kind, message, job_id)
+      SELECT j.folder_id, j.folder_path, j.path,
+        CASE WHEN j.source_state = 'error' THEN 'source:' ELSE 'job:' END || j.id,
+        CASE WHEN j.source_state = 'error' THEN 'sources' WHEN j.state = 'blocked' THEN 'assignment' ELSE 'import' END,
+        j.error, j.id
+      FROM auto_import_jobs j WHERE j.error IS NOT NULL AND (j.state IN ('failed', 'blocked') OR j.source_state = 'error')
+      AND NOT EXISTS (SELECT 1 FROM auto_import_errors e WHERE e.job_id = j.id
+        AND e.error_key = (CASE WHEN j.source_state = 'error' THEN 'source:' ELSE 'job:' END || j.id)
+        AND e.resolved_at IS NULL)`).run();
   })();
   initialized.add(db);
 }
@@ -133,6 +157,8 @@ export function saveAutoImportFolder(db: Database.Database, folder: AutoImportFo
 }
 
 export function forgetAutoImportLocation(db: Database.Database, folderId: string): void {
+  db.prepare("UPDATE auto_import_errors SET resolved_at = ? WHERE folder_id = ? AND kind != 'sources' AND resolved_at IS NULL")
+    .run(new Date().toISOString(), folderId);
   db.prepare('DELETE FROM auto_import_seen WHERE folder_id = ?').run(folderId);
   db.prepare("DELETE FROM auto_import_jobs WHERE folder_id = ? AND state != 'imported'").run(folderId);
 }
@@ -155,18 +181,26 @@ export function reconcileAutoImportFiles(
   const insert = db.prepare(`INSERT INTO auto_import_jobs
     (id, folder_id, folder_path, path, signature, bytes, state) VALUES (?, ?, ?, ?, ?, ?, ?)`);
   const remember = db.prepare('INSERT INTO auto_import_seen VALUES (?, ?, ?)');
+  const retire = (job: AutoImportJob, message: string) => {
+    if (job.state === 'queued') {
+      recordAutoImportError(db, { folderId: folder.id, folderPath: job.folder_path, path: job.path,
+        key: `job:${job.id}`, kind: 'changed', message, jobId: job.id });
+    }
+    obsolete.run(job.id);
+    resolveAutoImportError(db, folder.id, `job:${job.id}`);
+  };
   db.transaction(() => {
     for (const [filePath, job] of seen) {
       if (present.has(filePath)) continue;
       forget.run(folder.id, filePath);
-      obsolete.run(job.id);
+      retire(job, 'Файл исчез до завершения импорта');
     }
     for (const file of files) {
       const previous = seen.get(file.path);
       if (previous?.signature === file.signature && previous.state !== 'obsolete') continue;
       if (previous) {
         forget.run(folder.id, file.path);
-        obsolete.run(previous.id);
+        retire(previous, 'Файл изменился после подтверждения');
       }
       const id = randomUUID();
       insert.run(id, folder.id, folder.path, file.path, file.signature, file.bytes,
@@ -176,6 +210,56 @@ export function reconcileAutoImportFiles(
     db.prepare(`DELETE FROM auto_import_jobs WHERE folder_id = ? AND state = 'obsolete'
       AND id NOT IN (SELECT job_id FROM auto_import_seen)`).run(folder.id);
   })();
+}
+
+type ErrorInput = {
+  folderId: string; folderPath: string; path: string; key: string;
+  kind: AutoImportErrorKind; message: string; jobId?: string;
+};
+
+export function recordAutoImportError(db: Database.Database, error: ErrorInput): void {
+  db.transaction(() => {
+    const active = db.prepare('SELECT message, kind FROM auto_import_errors WHERE folder_id = ? AND error_key = ? AND resolved_at IS NULL')
+      .get(error.folderId, error.key) as { message: string; kind: AutoImportErrorKind } | undefined;
+    if (active?.message === error.message && active.kind === error.kind) return;
+    if (active) resolveAutoImportError(db, error.folderId, error.key);
+    db.prepare(`INSERT INTO auto_import_errors (folder_id, folder_path, file_path, error_key, kind, message, job_id, occurred_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(error.folderId, error.folderPath, error.path, error.key,
+      error.kind, error.message, error.jobId ?? null, new Date().toISOString());
+  })();
+}
+
+export function resolveAutoImportError(db: Database.Database, folderId: string, key: string): void {
+  db.prepare('UPDATE auto_import_errors SET resolved_at = ? WHERE folder_id = ? AND error_key = ? AND resolved_at IS NULL')
+    .run(new Date().toISOString(), folderId, key);
+}
+
+export function resolveScanFileErrors(db: Database.Database, folderId: string, failedPaths: ReadonlySet<string>): void {
+  const active = db.prepare("SELECT error_key, file_path FROM auto_import_errors WHERE folder_id = ? AND kind = 'scan-file' AND resolved_at IS NULL")
+    .all(folderId) as Array<{ error_key: string; file_path: string }>;
+  for (const error of active) {
+    if (!failedPaths.has(error.file_path)) resolveAutoImportError(db, folderId, error.error_key);
+  }
+}
+
+const ERROR_SELECT = `id, folder_id AS folderId, folder_path AS folderPath, file_path AS path,
+  kind, message, job_id AS jobId, occurred_at AS occurredAt, resolved_at AS resolvedAt`;
+
+export function getAutoImportError(db: Database.Database, id: number): AutoImportErrorEntry | undefined {
+  return db.prepare(`SELECT ${ERROR_SELECT} FROM auto_import_errors WHERE id = ?`).get(id) as AutoImportErrorEntry | undefined;
+}
+
+export function getAutoImportErrorPage(db: Database.Database, query: AutoImportErrorQuery): AutoImportErrorPage {
+  const where: string[] = [];
+  const args: Array<string | number> = [];
+  if (query.folderId) { where.push('folder_id = ?'); args.push(query.folderId); }
+  if (query.activeOnly) where.push('resolved_at IS NULL');
+  if (query.beforeId) { where.push('id < ?'); args.push(query.beforeId); }
+  const entries = db.prepare(`SELECT ${ERROR_SELECT} FROM auto_import_errors
+    ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT 101`).all(...args) as AutoImportErrorEntry[];
+  const hasMore = entries.length > 100;
+  if (hasMore) entries.pop();
+  return { entries, nextBeforeId: hasMore ? entries[entries.length - 1]!.id : null };
 }
 
 export function autoImportToken(jobs: readonly Pick<AutoImportJob, 'id'>[]): string {

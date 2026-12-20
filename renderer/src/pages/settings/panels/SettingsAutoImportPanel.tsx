@@ -5,6 +5,7 @@ import CollectionPickerTree, { collectionPickerTreeHasRows } from '../../../comp
 import TagPickerPanel from '../../../components/gallery/TagPickerPanel';
 import { InfoSplitCard } from '../../../components/info-card';
 import AutoImportDialog from '../../../components/import/AutoImportDialog';
+import AutoImportErrorLog from '../../../components/import/AutoImportErrorLog';
 import { hydrateArcNavbarIcons } from '../../../components/layout/navbarIconHydrate';
 import ArcToggle from '../../../components/settings/ArcToggle';
 import SettingsToggleRow from '../../../components/settings/SettingsToggleRow';
@@ -211,9 +212,9 @@ function fileCount(count: number): string {
   return `${count} ${form === 'one' ? 'файл' : form === 'few' ? 'файла' : 'файлов'}`;
 }
 
-function FolderCard({ folder, tags, collections, enabled, busy, run, onEdit }: {
+function FolderCard({ folder, tags, collections, enabled, busy, run, onEdit, onErrors }: {
   folder: AutoImportFolderStatus; tags: Map<string, TagInfo>; collections: CollectionRecord[];
-  enabled: boolean; busy: boolean; run: (action: Action) => void; onEdit: () => void;
+  enabled: boolean; busy: boolean; run: (action: Action) => void; onEdit: () => void; onErrors: () => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
@@ -222,8 +223,10 @@ function FolderCard({ folder, tags, collections, enabled, busy, run, onEdit }: {
     folder.failed ? `Не удалось импортировать ${fileCount(folder.failed)}` : '',
     folder.blocked || folder.invalidAssignment ? 'Требуется изменить метки или коллекции' : '',
     folder.sourceErrors ? `Не удалось удалить ${fileCount(folder.sourceErrors)}` : '',
+    folder.scanErrors ? 'Ошибки при проверке файлов' : '',
     folder.enabled && folder.available === false ? 'Папка недоступна' : ''
   ].filter(Boolean) : [];
+  if (enabled && folder.activeErrorCount && !errors.length) errors.push('Требуется внимание');
   const rows: ContextMenuRow[] = [
     ...(folder.failed ? [{ type: 'item' as const, key: 'retry', label: 'Повторить импорт', iconClass: 'arc-icon-refresh',
       onSelect: () => run({ type: 'retry', ids: [folder.id] }) }] : []),
@@ -234,6 +237,8 @@ function FolderCard({ folder, tags, collections, enabled, busy, run, onEdit }: {
       onSelect: () => run({ type: 'resolve-assignments', ids: [folder.id], useCurrentSettings: true }) }] : []),
     { type: 'item', key: 'scan', label: 'Сканировать снова', iconClass: 'arc-icon-refresh', disabled: !active,
       onSelect: () => run({ type: 'scan', ids: [folder.id] }) },
+    ...(folder.errorCount ? [{ type: 'item' as const, key: 'log', label: 'Журнал ошибок',
+      iconClass: 'arc-icon-history', onSelect: onErrors }] : []),
     { type: 'item', key: 'remove', label: 'Убрать из автоимпорта',
       variant: 'danger',
       onSelect: () => run({ type: 'remove-folder', id: folder.id }) }
@@ -257,7 +262,12 @@ function FolderCard({ folder, tags, collections, enabled, busy, run, onEdit }: {
             <div className="arc-auto-import-chip-list"><AssignedChips ids={folder.tagIds} tags={tags} /></div></div>}
           {folder.collectionIds.length > 0 && <div className="arc-auto-import-assignment-row"><span className="text-s">Коллекции</span>
             <div className="arc-auto-import-chip-list"><AssignedChips ids={folder.collectionIds} collections={collections} /></div></div>}
-          {errors.map((message) => <p key={message} className="text-s arc-auto-import-error">{message}</p>)}
+          {errors.length > 0 && <div className="arc-auto-import-error-row">
+            <div>{errors.map((message) => <p key={message} className="text-s arc-auto-import-error">{message}</p>)}</div>
+            <button type="button" className="btn btn-ghost btn-ds btn-s" onClick={onErrors}>
+              <span className="btn-ds__value">Подробнее</span>
+            </button>
+          </div>}
         </div> : undefined} />
       <ContextMenu open={enabled && menuOpen} ariaLabel="Действия с папкой" onClose={() => setMenuOpen(false)}
         anchorRef={anchor} anchorAlign="end" rows={rows} />
@@ -268,6 +278,7 @@ function FolderCard({ folder, tags, collections, enabled, busy, run, onEdit }: {
 function AutoImportSettings({ snapshot }: { snapshot: AutoImportSnapshot }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [journal, setJournal] = useState<{ folderId?: string } | null>(null);
   const [tags, setTags] = useState<Map<string, TagInfo>>(new Map());
   const [collections, setCollections] = useState<CollectionRecord[]>([]);
   const [busy, setBusy] = useState(false);
@@ -330,12 +341,24 @@ function AutoImportSettings({ snapshot }: { snapshot: AutoImportSnapshot }) {
             void run({ type: 'enable', enabled });
           }} />
       </div>
-      {snapshot.enabled && <div className="arc-settings-action-row">
-        <Button variant="brand" disabled={busy} onClick={() => {
+      {(snapshot.enabled || snapshot.errorCount > 0) && <div className="arc-settings-action-row">
+        {snapshot.enabled && <Button variant="brand" disabled={busy} onClick={() => {
           setError(''); setDraft({ path: '', name: '', enabled: true, sourceAction: 'ask', tagIds: [], collectionIds: [] });
-        }}>Добавить папку</Button>
+        }}>Добавить папку</Button>}
+        {snapshot.errorCount > 0 && <div className="arc-auto-import-journal-action">
+          <Button variant="outline" disabled={busy} onClick={() => {
+            setError(''); setJournal({});
+          }}>Журнал ошибок</Button>
+        </div>}
       </div>}
-      {error && !draft && <p className="text-s arc-auto-import-error" role="alert">{error}</p>}
+      {error && !draft && !journal && <p className="text-s arc-auto-import-error" role="alert">{error}</p>}
+      {journal && <AutoImportErrorLog snapshot={snapshot} folderId={journal.folderId} busy={busy} actionError={error}
+        onClose={() => { setJournal(null); setError(''); }} run={(action) => void run(action)}
+        onEdit={(id) => {
+          const folder = folders.find((item) => item.id === id);
+          if (!folder) return;
+          setJournal(null); setError(''); setDraft({ ...folder, name: folder.name || nameFromPath(folder.path) });
+        }} />}
       {snapshot.enabled && draft && <FolderEditor key={draft.id ?? 'new'} draft={draft} onChange={setDraft}
         onClose={() => { setDraft(null); setError(''); }} onSave={() => void run({ type: 'save-folder', folder: draft })
           .then((ok) => { if (ok) setDraft(null); })}
@@ -343,6 +366,7 @@ function AutoImportSettings({ snapshot }: { snapshot: AutoImportSnapshot }) {
       {folders.length > 0 && <div className="arc-info-card-list" role="list">
         {folders.map((folder) => <FolderCard key={folder.id} folder={folder} tags={tags} collections={collections}
           enabled={snapshot.enabled} busy={busy} run={(action) => void run(action)}
+          onErrors={() => { setError(''); setJournal({ folderId: folder.id }); }}
           onEdit={() => { setError(''); setDraft({ ...folder, name: folder.name || nameFromPath(folder.path) }); }} />)}
       </div>}
     </div>

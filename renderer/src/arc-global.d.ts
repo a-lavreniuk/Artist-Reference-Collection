@@ -574,6 +574,8 @@ declare global {
       mergeDuplicateCards?: (primaryId: string, secondaryId: string, libraryId?: string) => Promise<void>;
       autoImportRescan?: () => Promise<{ ok: true }>;
       autoImportSnapshot?: () => Promise<import('@arc-main-shared/autoImport').AutoImportSnapshot | null>;
+      autoImportErrors?: (query: import('@arc-main-shared/autoImport').AutoImportErrorQuery) =>
+        Promise<import('@arc-main-shared/autoImport').AutoImportErrorPage>;
       autoImportAction?: (action: import('@arc-main-shared/autoImport').AutoImportAction) =>
         Promise<{ ok: true } | { ok: false; error: string }>;
       onAutoImportChanged?: (cb: () => void) => () => void;

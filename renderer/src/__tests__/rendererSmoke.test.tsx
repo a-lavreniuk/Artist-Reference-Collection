@@ -69,21 +69,26 @@ describe('renderer UI smoke', () => {
       id: 'waiting', path: 'D:/waiting', enabled: false, tagIds: [], collectionIds: [],
       sourceAction: 'keep', available: false, pending: 0, pendingBytes: 0, pendingToken: '',
       pendingNames: [], queued: 1, imported: 0, failed: 0, blocked: 0, sourceErrors: 0, invalidAssignment: false,
-      reviewDeferred: false
+      reviewDeferred: false, errorCount: 0, activeErrorCount: 0, scanErrors: 0
     };
     const snapshot: AutoImportSnapshot = {
       libraryId: 'smoke', enabled: true, paused: false, scanning: false, running: false,
       folders: [folder, { ...folder, id: 'ready', available: true, enabled: true,
         path: 'D:/ready', queued: 0, pending: 2 }],
-      freeBytes: null, sourceRequests: [], recentErrors: [], waitingForSpace: false,
+      freeBytes: null, sourceRequests: [], recentErrors: [], waitingForSpace: false, errorCount: 0, activeErrorCount: 0,
       progress: { current: 0, total: 1 }
     };
     const html = renderToString(<AutoImportNotifications snapshot={snapshot} />);
     expect(html).toContain('Ожидание папки…');
+    expect(html).toContain('Пауза');
     expect(html).toContain('В папках автоимпорта найдено');
     const disabled = renderToString(<AutoImportNotifications snapshot={{ ...snapshot, enabled: false }} />);
     expect(disabled).toContain('Автоимпорт приостановлен');
     expect(disabled).not.toContain('В папках автоимпорта найдено');
+    const paused = renderToString(<AutoImportNotifications snapshot={{ ...snapshot, paused: true, progress: { current: 1, total: 3 } }} />);
+    expect(paused).toContain('Продолжить');
+    expect(paused).toContain('Пауза');
+    expect(paused).not.toContain('В папках автоимпорта найдено');
     const deferred = renderToString(<AutoImportNotifications snapshot={{
       ...snapshot, progress: null, folders: [
         { ...folder, enabled: true, available: true, pending: 5, reviewDeferred: true },

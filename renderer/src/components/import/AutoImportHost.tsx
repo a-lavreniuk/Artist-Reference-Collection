@@ -90,7 +90,10 @@ export function AutoImportNotifications({ snapshot }: { snapshot: AutoImportSnap
 
   useEffect(() => { if (!progress) setCancelling(false); }, [progress]);
 
-  const status = !snapshot.enabled || snapshot.paused ? 'Автоимпорт приостановлен'
+  const paused = !snapshot.enabled || snapshot.paused;
+  const status = !snapshot.enabled ? 'Автоимпорт приостановлен'
+    : snapshot.paused ? (snapshot.running ? 'Пауза после текущего файла…'
+    : `Пауза · ${progress?.current ?? 0} из ${progress?.total ?? 0} карточек`)
     : snapshot.waitingForSpace ? 'На диске недостаточно места'
       : waitingForFolder
         ? 'Ожидание папки…' : undefined;
@@ -101,8 +104,12 @@ export function AutoImportNotifications({ snapshot }: { snapshot: AutoImportSnap
         hostClassName="arc-auto-import-toast-host"
         progress={{ ...progress, etaMs: null, cancelling }}
         status={status}
-        onResume={snapshot.enabled && (snapshot.paused || snapshot.waitingForSpace) && !busy
+        paused={paused && !snapshot.running || snapshot.waitingForSpace}
+        busy={busy}
+        onResume={snapshot.enabled && (snapshot.paused || snapshot.waitingForSpace)
           ? () => void run({ type: 'resume' }) : undefined}
+        onPause={snapshot.enabled && !snapshot.paused && !snapshot.waitingForSpace
+          ? () => void run({ type: 'pause' }) : undefined}
         onCancel={() => {
           if (busy) return;
           setCancelling(true);
