@@ -6,6 +6,9 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { AutoImportCommand, AutoImportSnapshot } from '../shared/autoImport';
 
 const runtime = vi.hoisted(() => ({
@@ -15,6 +18,7 @@ const runtime = vi.hoisted(() => ({
   legacy: null as string | null,
   handlers: new Map<string, (...args: never[]) => Promise<unknown>>(),
   trash: vi.fn(async (_file: string) => undefined),
+  openPath: vi.fn(async (_folder: string) => ''),
   diskChecks: 0,
   failDiskCheck: 0,
   visibleTags: ['tag-1'],
@@ -27,7 +31,7 @@ vi.mock('electron', () => ({
   app: { getPath: () => runtime.temp, getVersion: () => '0.0.0-test' },
   BrowserWindow: { getAllWindows: () => [] },
   ipcMain: { handle: (name: string, handler: never) => runtime.handlers.set(name, handler) },
-  shell: { trashItem: runtime.trash }
+  shell: { trashItem: runtime.trash, openPath: runtime.openPath }
 }));
 vi.mock('../appPreferences', () => ({
   readAppPreferencesSync: () => ({}),
@@ -85,6 +89,8 @@ import { closeLibraryDb, openLibraryDb } from '../storage/db';
 import { closeTagCatalogDb } from '../storage/tagCatalog';
 import { saveAutoImportFolder } from '../storage/autoImportStore';
 import { resolveFfmpegExecutable } from '../ffmpeg';
+import { registerAutoImportTools } from '../mcp/tools/autoImportTools';
+import { createMcpRegisterContext } from '../mcp/tools/registerContext';
 
 function supportsSqlite(): boolean {
   try {
@@ -130,7 +136,7 @@ async function confirmPending() {
   return action({
     type: 'confirm',
     folders: (await snapshot()).folders.filter((folder) => folder.enabled && folder.available &&
-      !folder.invalidAssignment && folder.pending > 0).map(({ id, pendingToken }) => ({ id, token: pendingToken }))
+      !folder.invalidAssignment && !folder.reviewDeferred && folder.pending > 0).map(({ id, pendingToken }) => ({ id, token: pendingToken }))
   });
 }
 
@@ -143,6 +149,7 @@ describe.skipIf(!supportsSqlite())('auto-import across filesystem, queue and car
     runtime.id = 'library-1';
     runtime.legacy = null;
     runtime.trash.mockReset().mockImplementation(async () => undefined);
+    runtime.openPath.mockReset().mockImplementation(async () => '');
     runtime.diskChecks = 0;
     runtime.failDiskCheck = 0;
     runtime.visibleTags = ['tag-1'];
@@ -309,13 +316,114 @@ describe.skipIf(!supportsSqlite())('auto-import across filesystem, queue and car
     await makeImage(path.join(source, 'one.png'));
     await configure(source);
     await vi.waitFor(async () => expect((await snapshot()).folders[0]?.pendingNames).toEqual(['one.png']), { timeout: 6000 });
-    expect(await action({ type: 'defer-review' })).toEqual({ ok: true });
+    const folder = (await snapshot()).folders[0]!;
+    expect(await action({ type: 'defer-review', ids: [folder.id] })).toEqual({ ok: true });
     stopAutoImportWatcher();
     await rescanAutoImportFolder();
-    expect(await snapshot()).toMatchObject({ reviewDeferred: true, folders: [{ pending: 1, queued: 0 }] });
-    expect(await confirmPending()).toMatchObject({ ok: false });
+    expect(await snapshot()).toMatchObject({ folders: [{ reviewDeferred: true, pending: 1, queued: 0 }] });
+    expect(await action({ type: 'confirm', folders: [{ id: folder.id, token: folder.pendingToken }] })).toMatchObject({ ok: false });
     expect(cards()).toHaveLength(0);
   }, 12_000);
+
+  it('reoffers a deferred folder after its toggle, manual rescan or global toggle is used', async () => {
+    const first = path.join(runtime.temp, 'first');
+    const second = path.join(runtime.temp, 'second');
+    await Promise.all([mkdir(first), mkdir(second)]);
+    await Promise.all([makeImage(path.join(first, 'one.png')), makeImage(path.join(second, 'two.png'))]);
+    await configure(first);
+    await configure(second);
+    await vi.waitFor(async () => expect((await snapshot()).folders.map((folder) => folder.pending)).toEqual([1, 1]), { timeout: 6000 });
+    const [one, two] = (await snapshot()).folders;
+    const ids = [one!.id, two!.id];
+    expect(await action({ type: 'defer-review', ids })).toEqual({ ok: true });
+    await rescanAutoImportFolder();
+    expect((await snapshot()).folders.map((folder) => folder.reviewDeferred)).toEqual([true, true]);
+    await action({ type: 'set-folder-enabled', id: one!.id, enabled: false });
+    await action({ type: 'set-folder-enabled', id: one!.id, enabled: true });
+    await vi.waitFor(async () => expect((await snapshot()).folders.map((folder) => folder.reviewDeferred)).toEqual([false, true]));
+    expect(await action({ type: 'confirm', folders: [{ id: two!.id, token: two!.pendingToken }] })).toMatchObject({ ok: false });
+    await action({ type: 'defer-review', ids: [one!.id] });
+    await rm(path.join(first, 'one.png'));
+    await makeImage(path.join(first, 'new.png'));
+    expect(await action({ type: 'scan', ids: [one!.id] })).toEqual({ ok: true });
+    await vi.waitFor(async () => expect((await snapshot()).folders[0]).toMatchObject({
+      pendingNames: ['new.png'], reviewDeferred: false
+    }), { timeout: 6000 });
+    expect((await snapshot()).folders[1]?.reviewDeferred).toBe(true);
+    await action({ type: 'defer-review', ids: [one!.id] });
+    await action({ type: 'enable', enabled: false });
+    await action({ type: 'enable', enabled: true });
+    await vi.waitFor(async () => expect((await snapshot()).folders.map((folder) => folder.reviewDeferred)).toEqual([false, false]));
+    expect(await confirmPending()).toEqual({ ok: true });
+    await vi.waitFor(() => expect(cards()).toHaveLength(2), { timeout: 6000 });
+  }, 20_000);
+
+  it('opens the configured folder by ID and reports an unavailable directory', async () => {
+    const source = path.join(runtime.temp, 'open-folder');
+    await mkdir(source);
+    await configure(source);
+    const id = (await snapshot()).folders[0]!.id;
+    expect(await action({ type: 'open-folder', id })).toEqual({ ok: true });
+    expect(runtime.openPath).toHaveBeenCalledWith(source);
+    await rename(source, path.join(runtime.temp, 'offline'));
+    expect(await action({ type: 'open-folder', id })).toMatchObject({ ok: false, error: 'Папка недоступна' });
+    expect(runtime.openPath).toHaveBeenCalledTimes(1);
+  });
+
+  it('exposes auto-import folder CRUD through MCP and preserves paths, files and unspecified settings', async () => {
+    const source = path.join(runtime.temp, 'mcp-source');
+    const replacement = path.join(runtime.temp, 'mcp-replacement');
+    await Promise.all([mkdir(source), mkdir(replacement)]);
+    await makeImage(path.join(source, 'one.png'));
+    let mcpEnabled = true;
+    const server = new McpServer({ name: 'test-arc', version: '1.0.0' });
+    const client = new Client({ name: 'test-client', version: '1.0.0' });
+    registerAutoImportTools(createMcpRegisterContext(server, {
+      getAppVersion: () => '1.0.0', getPlatform: () => process.platform,
+      getLibraryRoot: () => runtime.root, isMcpEnabled: () => mcpEnabled, assertWritable: () => undefined
+    }));
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    async function call(name: string, args: Record<string, unknown> = {}) {
+      return client.callTool({ name, arguments: args });
+    }
+    try {
+      expect((await client.listTools()).tools.map(({ name }) => name)).toEqual([
+        'arc_list_auto_import_folders', 'arc_create_auto_import_folder',
+        'arc_update_auto_import_folder', 'arc_delete_auto_import_folder'
+      ]);
+      const created = await call('arc_create_auto_import_folder', {
+        path: source, name: 'Author', tagIds: ['tag-1'], collectionIds: ['collection-1']
+      });
+      expect(created.isError).toBeFalsy();
+      const id = (await snapshot()).folders[0]!.id;
+      expect((await snapshot()).folders[0]).toMatchObject({
+        path: source, name: 'Author', sourceAction: 'ask', tagIds: ['tag-1'], collectionIds: ['collection-1']
+      });
+      const list = await call('arc_list_auto_import_folders');
+      expect(JSON.stringify(list.content)).toContain(id);
+      expect(JSON.stringify(list.content)).not.toContain('pendingToken');
+      expect((await call('arc_update_auto_import_folder', { folderId: id, tagIds: ['missing'] })).isError).toBe(true);
+      expect((await call('arc_update_auto_import_folder', { folderId: id, path: replacement, name: 'New author' })).isError).toBeFalsy();
+      expect((await snapshot()).folders[0]).toMatchObject({
+        path: replacement, name: 'New author', tagIds: ['tag-1'], collectionIds: ['collection-1'], sourceAction: 'ask'
+      });
+      expect((await call('arc_update_auto_import_folder', { folderId: id, tagIds: [], enabled: false })).isError).toBeFalsy();
+      expect((await snapshot()).folders[0]).toMatchObject({ enabled: false, tagIds: [], collectionIds: ['collection-1'] });
+      mcpEnabled = false;
+      expect((await call('arc_delete_auto_import_folder', { folderId: id })).isError).toBe(true);
+      mcpEnabled = true;
+      expect((await call('arc_delete_auto_import_folder', { folderId: id })).isError).toBeFalsy();
+      expect((await snapshot()).folders).toHaveLength(0);
+      expect(cards()).toHaveLength(0);
+      await access(path.join(source, 'one.png'));
+      await access(replacement);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  }, 15_000);
 
   it('only watches enabled direct folders and imports new files with updated assignments', async () => {
     const source = path.join(runtime.temp, 'watched');

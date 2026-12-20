@@ -228,6 +228,8 @@ function FolderCard({ folder, tags, collections, enabled, busy, run, onEdit }: {
     ...(folder.failed ? [{ type: 'item' as const, key: 'retry', label: 'Повторить импорт', iconClass: 'arc-icon-refresh',
       onSelect: () => run({ type: 'retry', ids: [folder.id] }) }] : []),
     { type: 'item', key: 'edit', label: 'Изменить', iconClass: 'arc-icon-edit', onSelect: onEdit },
+    { type: 'item', key: 'open', label: 'Открыть папку', iconClass: 'arc-icon-folder-open',
+      onSelect: () => run({ type: 'open-folder', id: folder.id }) },
     ...(folder.blocked ? [{ type: 'item' as const, key: 'resolve', label: 'Применить текущие настройки',
       onSelect: () => run({ type: 'resolve-assignments', ids: [folder.id], useCurrentSettings: true }) }] : []),
     { type: 'item', key: 'scan', label: 'Сканировать снова', iconClass: 'arc-icon-refresh', disabled: !active,

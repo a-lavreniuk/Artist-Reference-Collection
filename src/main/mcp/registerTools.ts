@@ -5,6 +5,7 @@ import { registerArcMcpPrompts } from './registerPrompts';
 import { registerArcMcpResources } from './registerResources';
 import { registerAiTools } from './tools/aiTools';
 import { registerAppTools } from './tools/appTools';
+import { registerAutoImportTools } from './tools/autoImportTools';
 import { registerCardTools } from './tools/cardTools';
 import { registerCatalogTools } from './tools/catalogTools';
 import { registerCollectionTools } from './tools/collectionTools';
@@ -24,6 +25,7 @@ export function registerArcMcpTools(server: McpServer, deps: McpDeps = buildMcpD
   registerMoodboardTools(ctx);
   registerCatalogTools(ctx);
   registerImportTools(ctx);
+  registerAutoImportTools(ctx);
   registerVisualTools(ctx);
   registerFilterTools(ctx);
   registerDuplicateTools(ctx);

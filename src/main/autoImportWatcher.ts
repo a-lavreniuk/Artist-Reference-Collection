@@ -10,7 +10,7 @@ import { appendHistory } from './libraryHistory';
 import { readLibraryRootSync } from './libraryRootConfig';
 import { getActiveLibraryEntry, readLibraryRootConfigSync } from './librarySessionSnapshot';
 import { isMaintenanceLocked } from './maintenanceLock';
-import type { AutoImportAction, AutoImportAssignment, AutoImportFolder, AutoImportSnapshot } from './shared/autoImport';
+import type { AutoImportAction, AutoImportAssignment, AutoImportCommand, AutoImportFolder, AutoImportSnapshot } from './shared/autoImport';
 import {
   autoImportAssignment, autoImportSettings, autoImportToken, beginAutoImportBatch, getAutoImportProgress, forgetAutoImportLocation,
   initAutoImportStore, listAutoImportFolders, observedAutoImportFiles, reconcileAutoImportFiles,
@@ -50,7 +50,7 @@ let session: Session | undefined;
 let polling: ReturnType<typeof setInterval> | undefined;
 let notifyTimer: ReturnType<typeof setTimeout> | undefined;
 let registered = false;
-const deferredReviews = new Set<string>();
+const deferredReviews = new Map<string, Map<string, symbol>>();
 const workersByRoot = new Map<string, Promise<void>>();
 const cleanupsByRoot = new Map<string, Promise<void>>();
 
@@ -310,6 +310,19 @@ async function refreshWatchers(current: Session | undefined, scanIds?: ReadonlyS
   startWorker(current);
 }
 
+/** An explicit rescan reopens only the reviews that were deferred when it started. */
+async function rescanForReview(current: Session, ids: string[], retryCancelled = false): Promise<void> {
+  const deferred = deferredReviews.get(current.libraryId);
+  const prior = ids.map((id) => [id, deferred?.get(id)] as const);
+  await refreshWatchers(current, new Set(ids), retryCancelled);
+  if (!isCurrent(current) || !deferred) return;
+  for (const [id, marker] of prior) {
+    if (marker && deferred.get(id) === marker) deferred.delete(id);
+  }
+  if (!deferred.size && deferredReviews.get(current.libraryId) === deferred) deferredReviews.delete(current.libraryId);
+  notifyChanged();
+}
+
 function validAssignment(db: Database.Database, current: Session, assignment: AutoImportAssignment): AutoImportAssignment {
   const tagIds = filterVisibleTagIds(assignment.tagIds, current.libraryId);
   const collectionExists = db.prepare('SELECT 1 FROM collections WHERE id = ?');
@@ -541,9 +554,10 @@ function jobsByFolder(db: Database.Database, condition: "state = 'pending'" | "s
   return groups;
 }
 
-async function snapshot(): Promise<AutoImportSnapshot | null> {
+export async function getAutoImportSnapshot(expectedRoot?: string): Promise<AutoImportSnapshot | null> {
   const current = getSession();
   if (!current || isMaintenanceLocked()) return null;
+  if (expectedRoot && pathKey(current.root) !== pathKey(expectedRoot)) return null;
   const freeBytes = await volumeFreeBytes(current.root);
   if (!isCurrent(current) || isMaintenanceLocked()) return null;
   const db = sessionDb(current);
@@ -569,7 +583,6 @@ async function snapshot(): Promise<AutoImportSnapshot | null> {
     scanning: [...current.watches.values()].some((entry) => !!entry.scan),
     running: !!current.activeJobId,
     waitingForSpace: current.waitingForSpace,
-    reviewDeferred: deferredReviews.has(current.libraryId),
     progress: getAutoImportProgress(db),
     freeBytes,
     folders: listAutoImportFolders(db).map(({ legacy: _legacy, ...folder }) => {
@@ -587,7 +600,8 @@ async function snapshot(): Promise<AutoImportSnapshot | null> {
         failed: totals?.get('failed') ?? 0,
         blocked: totals?.get('blocked') ?? 0,
         sourceErrors: sourceErrors.get(folder.id) ?? 0,
-        invalidAssignment: folder.enabled && assignmentChanged(folder, validAssignment(db, current, folder))
+        invalidAssignment: folder.enabled && assignmentChanged(folder, validAssignment(db, current, folder)),
+        reviewDeferred: deferredReviews.get(current.libraryId)?.has(folder.id) ?? false
       };
     }),
     sourceRequests: [...asks.values()].flatMap((jobs) => {
@@ -609,88 +623,101 @@ function checkedSourceAction(value: unknown): AutoImportFolder['sourceAction'] {
   throw new Error('Неизвестное действие с исходниками');
 }
 
-async function changeSettings(current: Session, action: AutoImportAction): Promise<void> {
+async function changeSettings(current: Session, action: AutoImportAction): Promise<AutoImportFolder | undefined> {
   const db = sessionDb(current);
   const folders = listAutoImportFolders(db);
   switch (action.type) {
     case 'enable':
       db.prepare('UPDATE auto_import_settings SET enabled = ? WHERE singleton = 1').run(Number(action.enabled === true));
       break;
-    case 'save-folder': {
-      const existing = folders.find(({ id }) => id === action.folder.id);
-      if (action.folder.id && !existing) throw new Error('Папка не найдена');
-      if (typeof action.folder.path !== 'string' || !path.isAbsolute(action.folder.path)) throw new Error('Укажите папку');
-      const folderPath = path.resolve(action.folder.path);
+    case 'save-folder':
+    case 'update-folder': {
+      const requestedId = action.type === 'save-folder' ? action.folder.id : action.id;
+      const existing = folders.find(({ id }) => id === requestedId);
+      if ((action.type === 'update-folder' || requestedId) && !existing) throw new Error('Папка не найдена');
+      const input = action.type === 'save-folder' ? action.folder : { ...existing!, ...action.changes };
+      if (typeof input.path !== 'string' || !path.isAbsolute(input.path)) throw new Error('Укажите папку');
+      const folderPath = path.resolve(input.path);
       if (folders.some((folder) => folder.id !== existing?.id && pathKey(folder.path) === pathKey(folderPath))) {
         throw new Error('Эта папка уже добавлена');
       }
-      const locationChanged = existing?.path !== folderPath;
-      if (locationChanged) {
+      if (existing?.path !== folderPath) {
         await folderIdentity(current.root, folderPath);
         if (!isCurrent(current)) throw new Error('Настройки изменились. Откройте их снова');
       }
       const liveDb = sessionDb(current);
-      const folder: AutoImportFolder = {
-        id: existing?.id ?? randomUUID(),
-        path: folderPath,
-        name: typeof action.folder.name === 'string' && action.folder.name.trim()
-          ? action.folder.name.trim() : existing?.name || path.basename(folderPath) || folderPath,
-        enabled: action.folder.enabled === true,
-        tagIds: sanitizeIds(action.folder.tagIds),
-        collectionIds: sanitizeIds(action.folder.collectionIds),
-        sourceAction: checkedSourceAction(action.folder.sourceAction)
-      };
-      liveDb.transaction(() => {
-        if (existing && locationChanged) {
+      const { folder, locationChanged } = liveDb.transaction(() => {
+        // Recheck after resolving the filesystem path, because another window may have saved meanwhile.
+        const latest = listAutoImportFolders(liveDb);
+        const latestExisting = latest.find(({ id }) => id === requestedId);
+        if (requestedId && !latestExisting) throw new Error('Папка удалена');
+        const values = action.type === 'save-folder' ? action.folder : { ...latestExisting!, ...action.changes };
+        const folder: AutoImportFolder = {
+          id: latestExisting?.id ?? randomUUID(),
+          path: folderPath,
+          name: typeof values.name === 'string' && values.name.trim()
+            ? values.name.trim() : latestExisting?.name || path.basename(folderPath) || folderPath,
+          enabled: values.enabled === true,
+          tagIds: sanitizeIds(values.tagIds),
+          collectionIds: sanitizeIds(values.collectionIds),
+          sourceAction: checkedSourceAction(values.sourceAction)
+        };
+        const locationChanged = latestExisting?.path !== folderPath;
+        if (latest.some((item) => item.id !== folder.id && pathKey(item.path) === pathKey(folder.path))) {
+          throw new Error('Эта папка уже добавлена');
+        }
+        if (latestExisting && locationChanged) {
           const busy = liveDb.prepare("SELECT 1 FROM auto_import_jobs WHERE folder_id = ? AND state = 'queued' LIMIT 1").get(folder.id);
           if (busy) throw new Error('Завершите или отмените добавление файлов перед сменой пути');
           forgetAutoImportLocation(liveDb, folder.id);
         }
-        // Recheck after resolving the filesystem path, because another window may have saved meanwhile.
-        const latest = listAutoImportFolders(liveDb);
-        if (existing && !latest.some(({ id }) => id === existing.id)) throw new Error('Папка удалена');
-        if (latest.some((item) => item.id !== folder.id && pathKey(item.path) === pathKey(folder.path))) {
-          throw new Error('Эта папка уже добавлена');
-        }
-        saveAutoImportFolder(liveDb, folder, existing?.legacy && !locationChanged);
-        if (!existing && latest.length === 0) {
+        saveAutoImportFolder(liveDb, folder, latestExisting?.legacy && !locationChanged);
+        if (!latestExisting && latest.length === 0) {
           liveDb.prepare('UPDATE auto_import_settings SET enabled = 1 WHERE singleton = 1').run();
         }
+        return { folder, locationChanged };
       })();
       if (locationChanged) {
         const previous = current.watches.get(folder.id);
         if (previous) closeWatch(previous);
         current.watches.delete(folder.id);
       }
-      break;
+      return folder;
     }
     case 'set-folder-enabled': {
       const currentFolder = folders.find(({ id }) => id === action.id);
       if (!currentFolder) throw new Error('Папка не найдена');
       const { legacy, ...folder } = currentFolder;
-      saveAutoImportFolder(db, { ...folder, enabled: action.enabled === true }, legacy);
-      break;
+      const updated = { ...folder, enabled: action.enabled === true };
+      saveAutoImportFolder(db, updated, legacy);
+      return updated;
     }
     case 'remove-folder':
+      if (!folders.some(({ id }) => id === action.id)) throw new Error('Папка не найдена');
       db.transaction(() => {
         const busy = db.prepare("SELECT 1 FROM auto_import_jobs WHERE folder_id = ? AND state = 'queued' LIMIT 1").get(action.id);
         if (busy) throw new Error('Завершите или отмените добавление файлов перед удалением папки');
         forgetAutoImportLocation(db, action.id);
         db.prepare('DELETE FROM auto_import_folders WHERE id = ?').run(action.id);
       })();
+      deferredReviews.get(current.libraryId)?.delete(action.id);
       break;
   }
 }
 
 async function confirmFiles(current: Session, requested: Array<{ id: string; token: string }>): Promise<void> {
   const selected = new Map(requested.map(({ id, token }) => [id, token]));
+  if (!selected.size) throw new Error('Нет файлов для добавления');
   const collect = (db: Database.Database) => {
     if (!autoImportSettings(db).enabled) throw new Error('Автоимпорт выключен');
     const pending = jobsByFolder(db, "state = 'pending'");
     const result = listAutoImportFolders(db).filter((folder) => selected.has(folder.id)).map((folder) => {
+      if (deferredReviews.get(current.libraryId)?.has(folder.id)) {
+        throw new Error('Сначала повторно просканируйте папку');
+      }
       const jobs = pending.get(folder.id) ?? [];
       const assignment = autoImportAssignment(folder);
-      if (!folder.enabled || !current.watches.get(folder.id)?.available || autoImportToken(jobs) !== selected.get(folder.id)) {
+      if (!folder.enabled || !current.watches.get(folder.id)?.available || !jobs.length || autoImportToken(jobs) !== selected.get(folder.id)) {
         throw new Error('Список файлов изменился. Проверьте его и подтвердите ещё раз');
       }
       if (assignmentChanged(assignment, validAssignment(db, current, assignment))) {
@@ -718,28 +745,73 @@ async function confirmFiles(current: Session, requested: Array<{ id: string; tok
   })();
 }
 
-async function handleAction(action: AutoImportAction): Promise<void> {
+async function handleAction(action: AutoImportAction, expectedRoot?: string): Promise<AutoImportFolder | undefined> {
   const current = getSession();
-  if (!current || action?.libraryId !== current.libraryId) throw new Error('Настройки изменились. Откройте их снова');
+  if (!current || action?.libraryId !== current.libraryId ||
+    (expectedRoot && pathKey(current.root) !== pathKey(expectedRoot))) {
+    throw new Error('Настройки изменились. Откройте их снова');
+  }
   const db = sessionDb(current);
+  let updatedFolder: AutoImportFolder | undefined;
   switch (action.type) {
-    case 'enable':
-    case 'save-folder':
-    case 'set-folder-enabled':
-    case 'remove-folder':
+    case 'enable': {
+      const wasEnabled = !!autoImportSettings(db).enabled;
       await changeSettings(current, action);
-      background(() => refreshWatchers(current));
+      if (action.enabled && !wasEnabled) {
+        const ids = listAutoImportFolders(sessionDb(current)).map(({ id }) => id);
+        background(() => rescanForReview(current, ids));
+      } else {
+        await refreshWatchers(current, new Set());
+      }
       break;
-    case 'scan':
-      background(() => refreshWatchers(current, new Set(sanitizeIds(action.ids)), true));
+    }
+    case 'save-folder':
+    case 'update-folder':
+    case 'set-folder-enabled':
+    case 'remove-folder': {
+      const id = action.type === 'save-folder' ? action.folder.id : action.id;
+      const before = listAutoImportFolders(db).find((folder) => folder.id === id);
+      updatedFolder = await changeSettings(current, action);
+      const rescan = updatedFolder?.enabled && (!before?.enabled || before.path !== updatedFolder.path);
+      if (rescan && updatedFolder) {
+        const ids = [updatedFolder.id];
+        background(() => rescanForReview(current, ids));
+      } else if (action.type === 'remove-folder' || updatedFolder?.enabled === false) {
+        await refreshWatchers(current, new Set());
+      } else {
+        background(() => refreshWatchers(current));
+      }
       break;
+    }
+    case 'open-folder': {
+      const folder = listAutoImportFolders(db).find(({ id }) => id === action.id);
+      if (!folder) throw new Error('Папка не найдена');
+      try {
+        if (!(await stat(folder.path)).isDirectory()) throw new Error('Not a directory');
+      } catch {
+        throw new Error('Папка недоступна');
+      }
+      if (!isCurrent(current)) throw new Error('Настройки изменились. Откройте их снова');
+      const error = await shell.openPath(folder.path);
+      if (error) throw new Error(error);
+      return;
+    }
+    case 'scan': {
+      const ids = sanitizeIds(action.ids);
+      background(() => rescanForReview(current, ids, true));
+      break;
+    }
     case 'confirm':
-      if (deferredReviews.has(current.libraryId)) throw new Error('Проверка отложена до следующего запуска ARC');
       await confirmFiles(current, action.folders);
       break;
-    case 'defer-review':
-      deferredReviews.add(current.libraryId);
+    case 'defer-review': {
+      const folders = new Set(listAutoImportFolders(db).map(({ id }) => id));
+      const ids = sanitizeIds(action.ids).filter((id) => folders.has(id));
+      const deferred = deferredReviews.get(current.libraryId) ?? new Map<string, symbol>();
+      for (const id of ids) deferred.set(id, Symbol());
+      if (deferred.size) deferredReviews.set(current.libraryId, deferred);
       break;
+    }
     case 'pause':
     case 'resume':
       current.waitingForSpace = false;
@@ -791,16 +863,39 @@ async function handleAction(action: AutoImportAction): Promise<void> {
   }
   startWorker(current);
   notifyChanged();
+  return updatedFolder;
+}
+
+/** MCP uses the same validation, storage and watcher updates as the settings UI. */
+export async function applyAutoImportCommandForRoot(root: string, command: AutoImportCommand): Promise<AutoImportFolder | undefined> {
+  const current = getSession();
+  if (!current || pathKey(current.root) !== pathKey(root)) throw new Error('Библиотека изменилась');
+  if (command.type === 'save-folder' || command.type === 'update-folder') {
+    const values = command.type === 'save-folder' ? command.folder : command.changes;
+    const assignment: AutoImportAssignment = {
+      tagIds: sanitizeIds(values.tagIds),
+      collectionIds: sanitizeIds(values.collectionIds),
+      sourceAction: 'ask'
+    };
+    if (assignmentChanged(assignment, validAssignment(sessionDb(current), current, assignment))) {
+      throw new Error('Указаны недоступные метки или коллекции');
+    }
+  }
+  return handleAction({ ...command, libraryId: current.libraryId }, root);
 }
 
 export function registerAutoImportIpc(): void {
   if (registered) return;
   registered = true;
   ipcMain.handle('arc:auto-import-rescan', async () => {
-    await rescanAutoImportFolder();
+    const current = getSession();
+    if (current && !isMaintenanceLocked()) {
+      const ids = listAutoImportFolders(sessionDb(current)).map(({ id }) => id);
+      await rescanForReview(current, ids, true);
+    }
     return { ok: true as const };
   });
-  ipcMain.handle('arc:auto-import-snapshot', () => snapshot());
+  ipcMain.handle('arc:auto-import-snapshot', () => getAutoImportSnapshot());
   ipcMain.handle('arc:auto-import-action', async (_event, action: AutoImportAction) => {
     try {
       await handleAction(action);

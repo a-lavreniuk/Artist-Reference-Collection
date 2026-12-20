@@ -58,12 +58,13 @@ export function AutoImportNotifications({ snapshot }: { snapshot: AutoImportSnap
   const [cancelling, setCancelling] = useState(false);
   const [sourceRetry, setSourceRetry] = useState(0);
   const pendingAction = useRef(false);
-  const folders = snapshot.folders.filter((folder) => folder.enabled && folder.available && !folder.invalidAssignment && folder.pending > 0);
+  const folders = snapshot.folders.filter((folder) => folder.enabled && folder.available &&
+    !folder.invalidAssignment && !folder.reviewDeferred && folder.pending > 0);
   const count = folders.reduce((sum, folder) => sum + folder.pending, 0);
   const progress = snapshot.progress;
   const waitingForFolder = !!progress && !snapshot.running &&
     !snapshot.folders.some((folder) => folder.enabled && folder.available && folder.queued);
-  const canReview = snapshot.enabled && !snapshot.reviewDeferred && count > 0 &&
+  const canReview = snapshot.enabled && count > 0 &&
     (!progress || (waitingForFolder && !snapshot.paused && !snapshot.waitingForSpace));
   const queueStopped = !snapshot.running && (waitingForFolder || !snapshot.enabled || snapshot.paused || snapshot.waitingForSpace);
   const source = !progress || queueStopped ? snapshot.sourceRequests[0] : undefined;
@@ -109,7 +110,7 @@ export function AutoImportNotifications({ snapshot }: { snapshot: AutoImportSnap
         }} />}
       {canReview && (
         <ReviewToast count={count} busy={busy}
-          onCancel={() => void run({ type: 'defer-review' })}
+          onCancel={() => void run({ type: 'defer-review', ids: folders.map(({ id }) => id) })}
           onConfirm={() => void run({ type: 'confirm', folders: folders.map(({ id, pendingToken }) => ({ id, token: pendingToken })) })} />
       )}
       {showSource && source && createPortal(

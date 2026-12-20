@@ -68,14 +68,15 @@ describe('renderer UI smoke', () => {
     const folder: AutoImportFolderStatus = {
       id: 'waiting', path: 'D:/waiting', enabled: false, tagIds: [], collectionIds: [],
       sourceAction: 'keep', available: false, pending: 0, pendingBytes: 0, pendingToken: '',
-      pendingNames: [], queued: 1, imported: 0, failed: 0, blocked: 0, sourceErrors: 0, invalidAssignment: false
+      pendingNames: [], queued: 1, imported: 0, failed: 0, blocked: 0, sourceErrors: 0, invalidAssignment: false,
+      reviewDeferred: false
     };
     const snapshot: AutoImportSnapshot = {
       libraryId: 'smoke', enabled: true, paused: false, scanning: false, running: false,
       folders: [folder, { ...folder, id: 'ready', available: true, enabled: true,
         path: 'D:/ready', queued: 0, pending: 2 }],
       freeBytes: null, sourceRequests: [], recentErrors: [], waitingForSpace: false,
-      reviewDeferred: false, progress: { current: 0, total: 1 }
+      progress: { current: 0, total: 1 }
     };
     const html = renderToString(<AutoImportNotifications snapshot={snapshot} />);
     expect(html).toContain('Ожидание папки…');
@@ -83,6 +84,15 @@ describe('renderer UI smoke', () => {
     const disabled = renderToString(<AutoImportNotifications snapshot={{ ...snapshot, enabled: false }} />);
     expect(disabled).toContain('Автоимпорт приостановлен');
     expect(disabled).not.toContain('В папках автоимпорта найдено');
+    const deferred = renderToString(<AutoImportNotifications snapshot={{
+      ...snapshot, progress: null, folders: [
+        { ...folder, enabled: true, available: true, pending: 5, reviewDeferred: true },
+        { ...folder, id: 'ready', enabled: true, available: true, queued: 0, pending: 2 }
+      ]
+    }} />);
+    expect(deferred).toContain('2');
+    expect(deferred).toContain('файла');
+    expect(deferred).not.toContain('5 файлов');
   });
 
   it('auto-import controls expose semantic destructive and disabled states', () => {
