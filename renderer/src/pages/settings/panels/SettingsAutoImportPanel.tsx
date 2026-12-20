@@ -190,7 +190,7 @@ function FolderEditor({ draft, onChange, onClose, onSave, pickFolder, busy, erro
           actions={(close) => <><Button variant="outline" onClick={close}>Отмена</Button>
             <div className="arc-modal__footer-right"><Button variant="brand" onClick={() => {
               onChange({ ...draft, collectionIds: pickedCollections }); setPickedCollections(null);
-            }}>Готово</Button></div></>}>
+            }}>Применить</Button></div></>}>
           <label className="field"><input className="input" type="search" aria-label="Поиск коллекций"
             placeholder="Поиск коллекций" value={collectionSearch} onChange={(event) => setCollectionSearch(event.currentTarget.value)} /></label>
           <div className="arc-auto-import-collections-picker">
