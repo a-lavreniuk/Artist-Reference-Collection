@@ -9,6 +9,7 @@ export type AutoImportAssignment = {
 export type AutoImportFolder = AutoImportAssignment & {
   id: string;
   path: string;
+  name?: string;
   enabled: boolean;
 };
 
@@ -22,6 +23,8 @@ export type AutoImportFolderStatus = AutoImportFolder & {
   imported: number;
   failed: number;
   blocked: number;
+  sourceErrors: number;
+  invalidAssignment: boolean;
 };
 
 export type AutoImportSnapshot = {
@@ -36,19 +39,13 @@ export type AutoImportSnapshot = {
   recentErrors: Array<{ path: string; message: string }>;
   waitingForSpace: boolean;
   reviewDeferred: boolean;
+  progress: { current: number; total: number } | null;
 };
 
 export type AutoImportCommand =
   | { type: 'enable'; enabled: boolean }
   | { type: 'save-folder'; folder: Omit<AutoImportFolder, 'id'> & { id?: string } }
-  | {
-      type: 'edit-folders';
-      ids: string[];
-      enabled?: boolean;
-      sourceAction?: AutoImportSourceAction;
-      addTags?: string[];
-      removeTags?: string[];
-    }
+  | { type: 'set-folder-enabled'; id: string; enabled: boolean }
   | { type: 'remove-folder'; id: string }
   | { type: 'scan' | 'retry'; ids: string[] }
   | { type: 'resolve-assignments'; ids: string[]; useCurrentSettings: boolean }

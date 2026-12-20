@@ -31,7 +31,8 @@ export function initAutoImportStore(
     CREATE TABLE IF NOT EXISTS auto_import_settings (
       singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
       enabled INTEGER NOT NULL,
-      paused INTEGER NOT NULL DEFAULT 0
+      paused INTEGER NOT NULL DEFAULT 0,
+      active_batch TEXT
     );
     CREATE TABLE IF NOT EXISTS auto_import_folders (
       id TEXT PRIMARY KEY,
@@ -49,7 +50,8 @@ export function initAutoImportStore(
       state TEXT NOT NULL,
       assignment TEXT,
       source_state TEXT,
-      error TEXT
+      error TEXT,
+      batch_id TEXT
     );
     CREATE INDEX IF NOT EXISTS auto_import_jobs_state ON auto_import_jobs(state, folder_id);
     CREATE INDEX IF NOT EXISTS auto_import_jobs_source ON auto_import_jobs(source_state, folder_id);
@@ -60,8 +62,17 @@ export function initAutoImportStore(
       PRIMARY KEY (folder_id, path)
     );
   `);
+  const settingsColumns = db.prepare('PRAGMA table_info(auto_import_settings)').all() as Array<{ name: string }>;
+  if (!settingsColumns.some(({ name }) => name === 'active_batch')) {
+    db.exec('ALTER TABLE auto_import_settings ADD COLUMN active_batch TEXT');
+  }
+  const jobColumns = db.prepare('PRAGMA table_info(auto_import_jobs)').all() as Array<{ name: string }>;
+  if (!jobColumns.some(({ name }) => name === 'batch_id')) {
+    db.exec('ALTER TABLE auto_import_jobs ADD COLUMN batch_id TEXT');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS auto_import_jobs_batch ON auto_import_jobs(batch_id)');
   db.transaction(() => {
-    const added = db.prepare('INSERT OR IGNORE INTO auto_import_settings VALUES (1, ?, 0)')
+    const added = db.prepare('INSERT OR IGNORE INTO auto_import_settings (singleton, enabled, paused) VALUES (1, ?, 0)')
       .run(Number(legacy.enabled));
     if (added.changes && legacy.folderPath) {
       saveAutoImportFolder(db, {
@@ -73,8 +84,32 @@ export function initAutoImportStore(
         sourceAction: legacy.sourceFilesAction
       }, true);
     }
+    if (db.prepare("SELECT 1 FROM auto_import_jobs WHERE state = 'queued' AND batch_id IS NULL LIMIT 1").get()) {
+      const batch = beginAutoImportBatch(db);
+      db.prepare("UPDATE auto_import_jobs SET batch_id = ? WHERE state = 'queued' AND batch_id IS NULL").run(batch);
+    }
   })();
   initialized.add(db);
+}
+
+export function beginAutoImportBatch(db: Database.Database): string {
+  const { active_batch: active } = db.prepare('SELECT active_batch FROM auto_import_settings WHERE singleton = 1')
+    .get() as { active_batch: string | null };
+  if (active && db.prepare("SELECT 1 FROM auto_import_jobs WHERE state = 'queued' AND batch_id = ? LIMIT 1").get(active)) {
+    return active;
+  }
+  const batch = randomUUID();
+  db.prepare('UPDATE auto_import_settings SET active_batch = ? WHERE singleton = 1').run(batch);
+  return batch;
+}
+
+export function getAutoImportProgress(db: Database.Database): { current: number; total: number } | null {
+  const progress = db.prepare(`SELECT COUNT(*) AS total,
+    SUM(CASE WHEN state = 'imported' THEN 1 ELSE 0 END) AS current,
+    SUM(CASE WHEN state = 'queued' THEN 1 ELSE 0 END) AS remaining
+    FROM auto_import_jobs WHERE batch_id = (SELECT active_batch FROM auto_import_settings WHERE singleton = 1)`)
+    .get() as { total: number; current: number; remaining: number };
+  return progress.remaining > 0 ? { current: progress.current, total: progress.total } : null;
 }
 
 export function autoImportSettings(db: Database.Database): { enabled: number; paused: number } {

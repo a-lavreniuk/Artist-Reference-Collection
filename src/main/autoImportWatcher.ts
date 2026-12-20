@@ -12,7 +12,7 @@ import { getActiveLibraryEntry, readLibraryRootConfigSync } from './librarySessi
 import { isMaintenanceLocked } from './maintenanceLock';
 import type { AutoImportAction, AutoImportAssignment, AutoImportFolder, AutoImportSnapshot } from './shared/autoImport';
 import {
-  autoImportAssignment, autoImportSettings, autoImportToken, forgetAutoImportLocation,
+  autoImportAssignment, autoImportSettings, autoImportToken, beginAutoImportBatch, getAutoImportProgress, forgetAutoImportLocation,
   initAutoImportStore, listAutoImportFolders, observedAutoImportFiles, reconcileAutoImportFiles,
   saveAutoImportFolder, type AutoImportFile, type AutoImportJob
 } from './storage/autoImportStore';
@@ -39,6 +39,7 @@ type Session = {
   libraryId: string;
   watches: Map<string, FolderWatch>;
   activeJobId?: string;
+  cancelledActiveJobId?: string;
   worker?: Promise<void>;
   cleanup: boolean;
   waitingForSpace: boolean;
@@ -405,6 +406,11 @@ async function runWorker(current: Session): Promise<void> {
       notifyChanged();
     }
   } finally {
+    if (isCurrent(current) && !isMaintenanceLocked() && current.cancelledActiveJobId) {
+      sessionDb(current).prepare("UPDATE auto_import_jobs SET state = 'cancelled' WHERE id = ? AND state = 'queued'")
+        .run(current.cancelledActiveJobId);
+      current.cancelledActiveJobId = undefined;
+    }
     current.activeJobId = undefined;
     if (isCurrent(current) && imported.length) await reportImported(current, imported);
     notifyChanged();
@@ -495,6 +501,9 @@ async function snapshot(): Promise<AutoImportSnapshot | null> {
     folderCounts.set(state, count);
     counts.set(folder_id, folderCounts);
   }
+  const sourceErrors = new Map((db.prepare(`SELECT folder_id, COUNT(*) AS count FROM auto_import_jobs
+    WHERE source_state = 'error' GROUP BY folder_id`).all() as Array<{ folder_id: string; count: number }>)
+    .map(({ folder_id, count }) => [folder_id, count]));
   return {
     libraryId: current.libraryId,
     enabled: !!settings.enabled,
@@ -503,6 +512,7 @@ async function snapshot(): Promise<AutoImportSnapshot | null> {
     running: !!current.activeJobId,
     waitingForSpace: current.waitingForSpace,
     reviewDeferred: deferredReviews.has(current.libraryId),
+    progress: getAutoImportProgress(db),
     freeBytes,
     folders: listAutoImportFolders(db).map(({ legacy: _legacy, ...folder }) => {
       const jobs = pending.get(folder.id) ?? [];
@@ -517,7 +527,9 @@ async function snapshot(): Promise<AutoImportSnapshot | null> {
         queued: totals?.get('queued') ?? 0,
         imported: totals?.get('imported') ?? 0,
         failed: totals?.get('failed') ?? 0,
-        blocked: totals?.get('blocked') ?? 0
+        blocked: totals?.get('blocked') ?? 0,
+        sourceErrors: sourceErrors.get(folder.id) ?? 0,
+        invalidAssignment: folder.enabled && assignmentChanged(folder, validAssignment(db, current, folder))
       };
     }),
     sourceRequests: [...asks.values()].flatMap((jobs) => {
@@ -563,6 +575,8 @@ async function changeSettings(current: Session, action: AutoImportAction): Promi
       const folder: AutoImportFolder = {
         id: existing?.id ?? randomUUID(),
         path: folderPath,
+        name: typeof action.folder.name === 'string' && action.folder.name.trim()
+          ? action.folder.name.trim() : existing?.name || path.basename(folderPath) || folderPath,
         enabled: action.folder.enabled === true,
         tagIds: sanitizeIds(action.folder.tagIds),
         collectionIds: sanitizeIds(action.folder.collectionIds),
@@ -592,21 +606,11 @@ async function changeSettings(current: Session, action: AutoImportAction): Promi
       }
       break;
     }
-    case 'edit-folders': {
-      const selected = new Set(sanitizeIds(action.ids));
-      const addTags = sanitizeIds(action.addTags);
-      const removeTags = new Set(sanitizeIds(action.removeTags));
-      db.transaction(() => {
-        for (const { legacy, ...folder } of folders) {
-          if (!selected.has(folder.id)) continue;
-          saveAutoImportFolder(db, {
-            ...folder,
-            enabled: action.enabled ?? folder.enabled,
-            tagIds: [...new Set([...folder.tagIds, ...addTags])].filter((id) => !removeTags.has(id)),
-            sourceAction: action.sourceAction === undefined ? folder.sourceAction : checkedSourceAction(action.sourceAction)
-          }, legacy);
-        }
-      })();
+    case 'set-folder-enabled': {
+      const currentFolder = folders.find(({ id }) => id === action.id);
+      if (!currentFolder) throw new Error('Папка не найдена');
+      const { legacy, ...folder } = currentFolder;
+      saveAutoImportFolder(db, { ...folder, enabled: action.enabled === true }, legacy);
       break;
     }
     case 'remove-folder':
@@ -646,10 +650,12 @@ async function confirmFiles(current: Session, requested: Array<{ id: string; tok
   await assertEnoughDiskSpace(current.root, bytes + queued.bytes);
   const db = sessionDb(current);
   db.transaction(() => {
-    const queue = db.prepare("UPDATE auto_import_jobs SET state = 'queued', assignment = ? WHERE id = ? AND state = 'pending'");
-    for (const { folder, jobs } of collect(db)) {
+    const confirmed = collect(db);
+    const batch = beginAutoImportBatch(db);
+    const queue = db.prepare("UPDATE auto_import_jobs SET state = 'queued', assignment = ?, batch_id = ? WHERE id = ? AND state = 'pending'");
+    for (const { folder, jobs } of confirmed) {
       const assignment = JSON.stringify(autoImportAssignment(folder));
-      for (const job of jobs) queue.run(assignment, job.id);
+      for (const job of jobs) queue.run(assignment, batch, job.id);
     }
   })();
 }
@@ -661,7 +667,7 @@ async function handleAction(action: AutoImportAction): Promise<void> {
   switch (action.type) {
     case 'enable':
     case 'save-folder':
-    case 'edit-folders':
+    case 'set-folder-enabled':
     case 'remove-folder':
       await changeSettings(current, action);
       background(() => refreshWatchers(current));
@@ -683,7 +689,8 @@ async function handleAction(action: AutoImportAction): Promise<void> {
       break;
     case 'cancel':
       db.prepare(`UPDATE auto_import_jobs SET state = 'cancelled', error = NULL
-        WHERE state IN ('queued', 'failed', 'blocked') AND id != ?`).run(current.activeJobId ?? '');
+        WHERE state = 'queued' AND id != ?`).run(current.activeJobId ?? '');
+      current.cancelledActiveJobId = current.activeJobId;
       current.waitingForSpace = false;
       break;
     case 'retry':
@@ -692,8 +699,9 @@ async function handleAction(action: AutoImportAction): Promise<void> {
       const state = action.type === 'retry' ? 'failed' : 'blocked';
       const jobs = db.prepare('SELECT * FROM auto_import_jobs WHERE state = ?').all(state) as AutoImportJob[];
       const folders = new Map(listAutoImportFolders(db).map((folder) => [folder.id, folder]));
-      const update = db.prepare("UPDATE auto_import_jobs SET state = 'queued', assignment = ?, error = NULL WHERE id = ?");
+      const update = db.prepare("UPDATE auto_import_jobs SET state = 'queued', assignment = ?, batch_id = ?, error = NULL WHERE id = ?");
       db.transaction(() => {
+        const batch = beginAutoImportBatch(db);
         for (const job of jobs) {
           if (!ids.has(job.folder_id)) continue;
           const previous = JSON.parse(job.assignment!) as AutoImportAssignment;
@@ -702,7 +710,7 @@ async function handleAction(action: AutoImportAction): Promise<void> {
             ? { ...autoImportAssignment(folder), sourceAction: previous.sourceAction }
             : previous;
           const assignment = action.type === 'resolve-assignments' ? validAssignment(db, current, settings) : previous;
-          update.run(JSON.stringify(assignment), job.id);
+          update.run(JSON.stringify(assignment), batch, job.id);
         }
       })();
       break;

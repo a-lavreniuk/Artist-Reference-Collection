@@ -128,8 +128,13 @@ describe.skipIf(!supportsSqlite())('auto-import across filesystem, queue and car
 
     expect(await action({ type: 'pause' })).toEqual({ ok: true });
     expect(await confirmPending()).toEqual({ ok: true });
-    const firstId = (await snapshot()).folders[0]!.id;
-    expect(await action({ type: 'edit-folders', ids: [firstId], removeTags: ['tag-1'] })).toEqual({ ok: true });
+    const firstFolder = (await snapshot()).folders[0]!;
+    expect(await action({ type: 'save-folder', folder: { ...firstFolder, tagIds: [], name: 'Новое имя' } })).toEqual({ ok: true });
+    expect((await snapshot()).folders[0]?.name).toBe('Новое имя');
+    expect((await snapshot()).progress).toEqual({ current: 0, total: 2 });
+    expect(await action({ type: 'set-folder-enabled', id: firstFolder.id, enabled: false })).toEqual({ ok: true });
+    expect((await snapshot()).folders.map(({ enabled }) => enabled)).toEqual([false, true]);
+    expect(await action({ type: 'set-folder-enabled', id: firstFolder.id, enabled: true })).toEqual({ ok: true });
     expect(cards()).toHaveLength(0);
 
     stopAutoImportWatcher();
