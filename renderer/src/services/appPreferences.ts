@@ -1,4 +1,4 @@
-import { defaultMcpToolsEnabled, sanitizeMcpToolsEnabled } from '@arc-main-shared/mcpToolCatalog';
+import { defaultMcpToolsEnabled, sanitizeMcpToolsEnabled, type McpToolsEnabledMap } from '@arc-main-shared/mcpToolCatalog';
 import {
   defaultDetailCardTemplate,
   sanitizeDetailCardTemplate,

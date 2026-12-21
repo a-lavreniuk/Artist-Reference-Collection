@@ -8,6 +8,10 @@ export type EmptyStateCopy = {
 };
 
 export const EMPTY_STATE_COPY = {
+  autoImportNoResults: {
+    title: 'Папки не найдены',
+    subtitle: 'Попробуйте другой путь или метку'
+  },
   libraryEmpty: {
     title: 'Библиотека пока пуста',
     subtitle: 'Добавьте первый файл: перетащите его в окно или нажмите «Добавить файлы»',

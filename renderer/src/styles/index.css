@@ -2953,6 +2953,17 @@ body.arc-card-detail-open .arc-app-outlet {
   pointer-events: auto;
 }
 
+.arc-add-tags-picker--with-footer {
+  display: grid;
+  grid-template-columns: 223px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
+.arc-add-tags-picker--with-footer > .arc-modal__footer {
+  grid-column: 1 / -1;
+  background: var(--panel-bg);
+}
+
 .arc-add-tags-picker__sidebar {
   display: flex;
   flex-direction: column;
@@ -6771,6 +6782,14 @@ html.arc-onboarding-page,
   opacity: 0.45;
 }
 
+.arc-settings-check-row[role="switch"]:disabled {
+  opacity: 1;
+}
+
+.arc-settings-check-row[role="switch"]:disabled .arc-settings-check-row__label {
+  color: var(--typography-black-bg-primary-disabled);
+}
+
 .arc-settings-check-row__control {
   flex-shrink: 0;
   display: inline-flex;
@@ -7553,13 +7572,188 @@ html[data-theme="light"] .arc-settings-ai-model-card__actions .btn-group-ds .btn
   color: var(--ui-text-secondary);
 }
 
-/** Figma 1036:36990 — gap 32px между toggle и строкой папки. */
-.arc-settings-auto-import__folder {
-  margin-top: var(--s-4);
+.arc-auto-import-settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
 }
 
-.arc-settings-auto-import__sources {
-  margin-top: var(--s-3);
+.arc-auto-import-settings > .arc-info-card-list {
+  gap: var(--s-3);
+}
+
+.arc-auto-import-card.arc-info-card {
+  background: transparent;
+  border-color: var(--surface-border-sunken);
+}
+
+.arc-auto-import-card .arc-info-card__top-main {
+  gap: 0;
+}
+
+.arc-auto-import-card .arc-info-card__mid {
+  display: block;
+  border: 0;
+  padding: 0;
+}
+
+.arc-auto-import-card-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+}
+
+.arc-auto-import-card-details {
+  display: grid;
+  gap: var(--s-2);
+}
+
+.arc-auto-import-assignment-row {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  gap: var(--s-2);
+  align-items: start;
+}
+
+.arc-auto-import-assignment-row > .text-s {
+  padding-block: 4px;
+  color: var(--text-elev-primary);
+}
+
+.arc-auto-import-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-1);
+  min-width: 0;
+}
+
+.arc-auto-import-card.is-disabled .arc-auto-import-card-details {
+  opacity: 0.5;
+}
+
+.arc-auto-import-error {
+  color: var(--font-danger-primary-default);
+  margin: 0;
+}
+
+.arc-auto-import-log-folder {
+  display: grid;
+  gap: var(--s-1);
+}
+
+.arc-auto-import-log-list {
+  padding: 0;
+  gap: 0;
+}
+
+.arc-auto-import-log-entry {
+  padding-block: var(--s-2);
+}
+
+.arc-auto-import-log-entry + .arc-auto-import-log-entry {
+  border-top: 1px solid var(--panel-border);
+}
+
+.arc-auto-import-log-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--s-1);
+}
+
+.arc-auto-import-log-actions {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.arc-auto-import-error-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s-2);
+}
+
+.arc-auto-import-journal-action {
+  margin-left: auto;
+}
+
+.arc-auto-import-path {
+  overflow-wrap: anywhere;
+}
+
+.arc-auto-import-modal {
+  width: min(480px, calc(100vw - var(--s-4)));
+}
+
+.arc-auto-import-modal .arc-auto-import-modal-content {
+  gap: var(--s-3);
+}
+
+.arc-auto-import-modal:has(.arc-auto-import-tab-content) .arc-modal__body {
+  padding: 0;
+}
+
+.arc-auto-import-modal .arc-auto-import-tab-content {
+  min-height: 256px;
+  max-height: max(256px, calc(100vh - 144px));
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: var(--s-3);
+}
+
+.arc-auto-import-modal .arc-auto-import-modal-content p {
+  margin: 0;
+}
+
+.arc-auto-import-collections-picker {
+  max-height: min(320px, 42vh);
+  overflow: auto;
+}
+
+.arc-auto-import-toast-icon {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--icons-white-default);
+}
+
+.arc-auto-import-toast-host .arc-auto-import-toast-outline {
+  --button-outline-border-default: var(--font-white-primary-default);
+  --button-outline-border-hover: var(--font-white-primary-hover);
+  --button-outline-border-disabled: var(--font-white-primary-disabled);
+  --button-outline-default: transparent;
+  --button-outline-hover: var(--btn-primary-fill-hover);
+  --button-outline-disabled: transparent;
+  --btn-secondary-value-default: var(--font-white-primary-default);
+  --btn-secondary-value-hover: var(--font-white-primary-hover);
+  --btn-secondary-value-focus: var(--font-white-primary-hover);
+  --btn-secondary-value-disabled: var(--font-white-primary-disabled);
+}
+
+body:has(.arc-import-queue-toast-host:not(.arc-auto-import-toast-host)) {
+  --arc-manual-import-toast-offset: calc(40px + var(--s-2));
+}
+
+body:has(.arc-import-queue-toast-host.arc-auto-import-toast-host) {
+  --arc-auto-import-progress-offset: calc(40px + var(--s-2));
+}
+
+body:has(.arc-auto-import-toast-host:not(.arc-import-queue-toast-host)) {
+  --arc-auto-import-review-offset: calc(40px + var(--s-2));
+}
+
+.arc-auto-import-toast-host {
+  bottom: calc(var(--s-3) + var(--arc-manual-import-toast-offset, 0px));
+}
+
+.arc-auto-import-toast-host:not(.arc-import-queue-toast-host) {
+  bottom: calc(var(--s-3) + var(--arc-manual-import-toast-offset, 0px) + var(--arc-auto-import-progress-offset, 0px));
+}
+
+body:has(.arc-auto-import-toast-host) .demo-alert-stack {
+  bottom: calc(var(--s-3) + var(--arc-manual-import-toast-offset, 0px) + var(--arc-auto-import-progress-offset, 0px) + var(--arc-auto-import-review-offset, 0px));
 }
 
 .arc-settings-block__title {

@@ -69,6 +69,7 @@ function renderRow(row: ContextMenuRow, onClose: () => void) {
       menuKey={row.key}
       label={row.label}
       labelNode={row.labelNode}
+      variant={row.variant}
       iconClass={row.iconClass}
       shortcut={row.shortcut}
       counter={row.counter}

@@ -9,6 +9,7 @@ import {
 } from './libraryFilenames';
 
 const MAX = 1000;
+const pendingWrites = new Map<string, Promise<void>>();
 
 export type HistoryEntityType = 'card' | 'collection' | 'category' | 'tag';
 
@@ -108,6 +109,17 @@ async function writeHistoryFile(libraryRoot: string, file: HistoryFile): Promise
   await rename(tmp, p);
 }
 
+function enqueueHistoryWrite(libraryRoot: string, write: () => Promise<void>): Promise<void> {
+  const resolved = path.resolve(libraryRoot);
+  const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  const previous = pendingWrites.get(key) ?? Promise.resolve();
+  const current = previous.catch(() => undefined).then(write);
+  pendingWrites.set(key, current);
+  return current.finally(() => {
+    if (pendingWrites.get(key) === current) pendingWrites.delete(key);
+  });
+}
+
 export async function readHistory(libraryRoot: string): Promise<HistoryEntry[]> {
   const p = await historyPath(libraryRoot);
   try {
@@ -125,18 +137,20 @@ export async function appendHistory(
   message: string,
   segments?: HistorySegment[]
 ): Promise<void> {
-  const file = await readHistoryFile(libraryRoot);
   const entry: HistoryEntry = { time: formatLocalTime(new Date()), message };
   if (segments && segments.length > 0) {
     entry.segments = segments.filter(isValidSegment);
   }
-  file.entries.unshift(entry);
-  if (file.entries.length > MAX) {
-    file.entries = file.entries.slice(0, MAX);
-  }
-  await writeHistoryFile(libraryRoot, file);
+  await enqueueHistoryWrite(libraryRoot, async () => {
+    const file = await readHistoryFile(libraryRoot);
+    file.entries.unshift(entry);
+    if (file.entries.length > MAX) {
+      file.entries = file.entries.slice(0, MAX);
+    }
+    await writeHistoryFile(libraryRoot, file);
+  });
 }
 
 export async function clearHistory(libraryRoot: string): Promise<void> {
-  await writeHistoryFile(libraryRoot, emptyFile());
+  await enqueueHistoryWrite(libraryRoot, () => writeHistoryFile(libraryRoot, emptyFile()));
 }
