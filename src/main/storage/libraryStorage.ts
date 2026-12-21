@@ -74,6 +74,7 @@ import {
   invalidateGalleryFilterBoundariesCache
 } from './galleryFilterBoundariesCache';
 import { invalidateGalleryFilterStatsCache } from './galleryFilterStatsCache';
+import { refreshCatalogTagUsage } from './tagCatalog';
 import { invalidateShuffleIdCache } from './shuffleIdCache';
 import { ensureShuffleSqlFunctions } from './shuffleOrder';
 import { invalidateScoredSearchCache } from './scoredSearchCache';
@@ -281,36 +282,9 @@ function syncCardRelations(db: Database.Database, cardId: string, tagIds: string
   for (const cid of collectionIds) insCol.run(cardId, cid);
 }
 
-function recomputeTagUsage(_db?: Database.Database): void {
+function recomputeTagUsage(_db?: Database.Database, tagIds?: readonly string[]): void {
   try {
-    const { recomputeAllCatalogTagUsage, openChildIndexDb } = require('./tagCatalog') as typeof import('./tagCatalog');
-    const { readLibraryRootConfigSync } = require('../librarySessionSnapshot') as typeof import('../librarySessionSnapshot');
-    const cfg = readLibraryRootConfigSync();
-    const libs = cfg.libraries ?? [];
-    recomputeAllCatalogTagUsage((tagId) => {
-      let n = 0;
-      for (const lib of libs) {
-        const child = openChildIndexDb(lib.path);
-        if (!child) continue;
-        try {
-          const row = child
-            .prepare(
-              `SELECT COUNT(*) AS n FROM card_tags ct
-               INNER JOIN cards c ON c.id = ct.card_id AND COALESCE(c.is_deleted, 0) = 0
-               WHERE ct.tag_id = ?`
-            )
-            .get(tagId) as { n: number };
-          n += Number(row?.n ?? 0);
-        } finally {
-          try {
-            child.close();
-          } catch {
-            /* ignore */
-          }
-        }
-      }
-      return n;
-    });
+    refreshCatalogTagUsage(tagIds);
   } catch {
     /* catalog may be unavailable during early migrate */
   }
@@ -705,6 +679,8 @@ export async function importMediaFile(
         syncCardRelations(db, cardId, cardJson.tagIds, cardJson.collectionIds);
         autoImport.markImported(db);
       })();
+      recomputeTagUsage(db, cardJson.tagIds);
+      invalidateGalleryFilterStatsCache();
     } else {
       insertCard();
     }

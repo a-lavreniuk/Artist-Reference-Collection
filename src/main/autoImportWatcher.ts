@@ -148,8 +148,11 @@ async function folderIdentity(root: string, folderPath: string): Promise<string>
     realpath(root), realpath(folderPath), stat(folderPath, { bigint: true })
   ]);
   const libraries = readLibraryRootConfigSync().libraries ?? [];
+  const actualLibraries = await Promise.all(libraries.map(async (library) =>
+    realpath(library.path).catch(() => library.path)));
   if (!info.isDirectory() || isWithin(actualRoot, actualFolder)
-    || libraries.some((library) => isWithin(library.path, actualFolder) || isWithin(library.path, folderPath))) {
+    || libraries.some((library) => isWithin(library.path, actualFolder) || isWithin(library.path, folderPath))
+    || actualLibraries.some((libraryPath) => isWithin(libraryPath, actualFolder))) {
     throw new Error('Выберите другую папку. ARC уже использует этот путь для хранения файлов');
   }
   return JSON.stringify([pathKey(actualFolder), String(info.dev), String(info.ino), String(info.birthtimeNs)]);

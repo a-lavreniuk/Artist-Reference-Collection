@@ -341,6 +341,33 @@ export function recomputeAllCatalogTagUsage(
   }
 }
 
+/** Refresh usage from card relations across the registered libraries. */
+export function refreshCatalogTagUsage(tagIds?: readonly string[]): void {
+  if (tagIds?.length === 0) return;
+  const libraries = readLibraryRootConfigSync().libraries ?? [];
+  const countForTag = (tagId: string): number => {
+    let count = 0;
+    for (const library of libraries) {
+      const child = openChildIndexDb(library.path);
+      if (!child) continue;
+      try {
+        const row = child.prepare(`SELECT COUNT(*) AS n FROM card_tags ct
+          INNER JOIN cards c ON c.id = ct.card_id AND COALESCE(c.is_deleted, 0) = 0
+          WHERE ct.tag_id = ?`).get(tagId) as { n: number };
+        count += Number(row?.n ?? 0);
+      } finally {
+        try { child.close(); } catch { /* ignore */ }
+      }
+    }
+    return count;
+  };
+  if (tagIds) {
+    for (const tagId of new Set(tagIds)) setCatalogTagUsage(tagId, countForTag(tagId));
+  } else {
+    recomputeAllCatalogTagUsage(countForTag);
+  }
+}
+
 export function getCatalogMeta(key: string): string | null {
   const db = openTagCatalogDb();
   if (!db) return null;

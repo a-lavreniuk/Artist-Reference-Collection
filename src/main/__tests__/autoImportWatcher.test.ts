@@ -1,4 +1,4 @@
-import { access, mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import os from 'node:os';
@@ -16,6 +16,7 @@ const runtime = vi.hoisted(() => ({
   id: 'library-1',
   temp: '',
   legacy: null as string | null,
+  libraries: [] as Array<{ id: string; name: string; path: string }>,
   handlers: new Map<string, (...args: never[]) => Promise<unknown>>(),
   trash: vi.fn(async (_file: string) => undefined),
   openPath: vi.fn(async (_folder: string) => ''),
@@ -43,7 +44,7 @@ vi.mock('../libraryRootConfig', () => ({
 }));
 vi.mock('../librarySessionSnapshot', () => ({
   getActiveLibraryEntry: () => ({ id: runtime.id }),
-  readLibraryRootConfigSync: () => ({})
+  readLibraryRootConfigSync: () => ({ parentPath: runtime.libraries.length ? runtime.temp : undefined, libraries: runtime.libraries })
 }));
 vi.mock('../maintenanceLock', () => ({ isMaintenanceLocked: () => false }));
 vi.mock('../storage/tagCatalog', async (importOriginal) => ({
@@ -86,7 +87,7 @@ vi.mock('../duplicateScanService', () => ({
 
 import { registerAutoImportIpc, rescanAutoImportFolder, stopAutoImportWatcher } from '../autoImportWatcher';
 import { closeLibraryDb, openLibraryDb } from '../storage/db';
-import { closeTagCatalogDb } from '../storage/tagCatalog';
+import { closeTagCatalogDb, listAllCatalogTags, upsertCatalogCategory, upsertCatalogTag } from '../storage/tagCatalog';
 import { recordAutoImportError, resolveAutoImportError, saveAutoImportFolder } from '../storage/autoImportStore';
 import { resolveFfmpegExecutable } from '../ffmpeg';
 import { registerAutoImportTools } from '../mcp/tools/autoImportTools';
@@ -154,6 +155,7 @@ describe.skipIf(!supportsSqlite())('auto-import across filesystem, queue and car
     runtime.root = path.join(runtime.temp, 'library');
     runtime.id = 'library-1';
     runtime.legacy = null;
+    runtime.libraries = [];
     runtime.trash.mockReset().mockImplementation(async () => undefined);
     runtime.openPath.mockReset().mockImplementation(async () => '');
     runtime.diskChecks = 0;
@@ -176,6 +178,10 @@ describe.skipIf(!supportsSqlite())('auto-import across filesystem, queue and car
   }, 15_000);
 
   it('confirms two folders, preserves identical copies and applies the saved assignments', async () => {
+    runtime.libraries = [{ id: runtime.id, name: 'Active library', path: runtime.root }];
+    upsertCatalogCategory({ id: 'category-1', name: 'Test category', colorHex: '#123456', weight: 'neutral',
+      sortIndex: 0, createdAt: '2026-12-17' });
+    upsertCatalogTag({ id: 'tag-1', categoryId: 'category-1', name: 'Test tag', usageCount: 0 });
     const first = path.join(runtime.temp, 'first');
     const second = path.join(runtime.temp, 'second');
     await Promise.all([mkdir(first), mkdir(second)]);
@@ -204,12 +210,27 @@ describe.skipIf(!supportsSqlite())('auto-import across filesystem, queue and car
     await vi.waitFor(() => expect(cards()).toHaveLength(2), { timeout: 6000 });
     const db = openLibraryDb(runtime.root);
     expect(db.prepare('SELECT tag_id FROM card_tags').all()).toEqual([{ tag_id: 'tag-1' }, { tag_id: 'tag-1' }]);
+    await vi.waitFor(() => expect(listAllCatalogTags()).toMatchObject([{ id: 'tag-1', usageCount: 2 }]));
     expect(db.prepare('SELECT collection_id FROM card_collections').all()).toEqual([
       { collection_id: 'collection-1' }, { collection_id: 'collection-1' }
     ]);
     await rescanAutoImportFolder();
     expect((await snapshot()).folders.map(({ pending }) => pending)).toEqual([0, 0]);
   }, 15_000);
+
+  it('rejects a physical source inside an inactive library registered through a junction', async () => {
+    const inactiveRoot = path.join(runtime.temp, 'inactive');
+    const source = path.join(inactiveRoot, 'cards');
+    const alias = path.join(runtime.temp, 'inactive-alias');
+    await mkdir(source, { recursive: true });
+    await symlink(inactiveRoot, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    runtime.libraries = [{ id: 'other', name: 'Inactive library', path: alias }];
+    expect(await action({ type: 'save-folder', folder: {
+      path: source, enabled: true, sourceAction: 'trash', tagIds: [], collectionIds: []
+    } })).toMatchObject({ ok: false, error: 'Выберите другую папку. ARC уже использует этот путь для хранения файлов' });
+    expect((await snapshot()).folders).toHaveLength(0);
+    expect(runtime.trash).not.toHaveBeenCalled();
+  });
 
   it('keeps cancelled items out of automatic scans and rejects stale confirmation', async () => {
     const source = path.join(runtime.temp, 'source');

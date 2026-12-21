@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import type { AutoImportCommand, AutoImportSnapshot } from '@arc-main-shared/autoImport';
 import { refreshAutoImportSnapshot, useAutoImportSnapshot, useAutoImportSubscription } from '../../hooks/useAutoImportSnapshot';
 import { useOverlayMotion } from '../../motion';
-import { ARC_CARDS_CHANGED_EVENT } from '../../services/db';
+import { ARC_CARDS_CHANGED_EVENT, invalidateTagsCache, notifyTagsChanged } from '../../services/db';
 import { showAppNotification } from '../../services/notificationService';
 import { hydrateArcNavbarIcons } from '../layout/navbarIconHydrate';
 import ImportQueueToast from './ImportQueueToast';
@@ -136,6 +136,8 @@ export default function AutoImportHost({ children }: { children: ReactNode }) {
   const snapshot = useAutoImportSnapshot();
 
   useEffect(() => window.arc?.onAutoImportCardsChanged?.(() => {
+    invalidateTagsCache();
+    notifyTagsChanged();
     window.dispatchEvent(new Event(ARC_CARDS_CHANGED_EVENT));
   }), []);
 
