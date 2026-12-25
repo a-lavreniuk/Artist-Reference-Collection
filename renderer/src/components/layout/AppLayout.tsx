@@ -38,32 +38,31 @@ export default function AppLayout() {
   }, []);
 
   useEffect(() => {
-    void (async () => {
-      const ok = await isLibraryConfigured();
-      if (!ok) return;
-
-      let started = false;
-      const startDuplicateScan = () => {
-        if (started) return;
-        started = true;
-        void window.arc?.startDuplicateFileScan?.();
-      };
-
-      const onFeedSettled = () => {
-        window.removeEventListener(GALLERY_FEED_SETTLED_EVENT, onFeedSettled);
-        if (typeof window.requestIdleCallback === 'function') {
-          window.requestIdleCallback(startDuplicateScan, { timeout: 30000 });
-        } else {
-          window.setTimeout(startDuplicateScan, 30000);
-        }
-      };
-
-      window.addEventListener(GALLERY_FEED_SETTLED_EVENT, onFeedSettled, { once: true });
-      window.setTimeout(() => {
-        window.removeEventListener(GALLERY_FEED_SETTLED_EVENT, onFeedSettled);
-        startDuplicateScan();
-      }, 120_000);
-    })();
+    let disposed = false;
+    let timer: number | undefined;
+    let idle: number | undefined;
+    const start = () => {
+      if (!disposed) void window.arc?.startDuplicateFileScan?.();
+    };
+    const schedule = () => {
+      window.clearTimeout(timer);
+      window.removeEventListener(GALLERY_FEED_SETTLED_EVENT, schedule);
+      timer = window.setTimeout(() => {
+        if (window.requestIdleCallback) idle = window.requestIdleCallback(start, { timeout: 30000 });
+        else start();
+      }, 10000);
+    };
+    void isLibraryConfigured().then((ok) => {
+      if (!ok || disposed) return;
+      window.addEventListener(GALLERY_FEED_SETTLED_EVENT, schedule, { once: true });
+      timer = window.setTimeout(schedule, 120000);
+    });
+    return () => {
+      disposed = true;
+      window.removeEventListener(GALLERY_FEED_SETTLED_EVENT, schedule);
+      window.clearTimeout(timer);
+      if (idle !== undefined) window.cancelIdleCallback(idle);
+    };
   }, []);
 
   useEffect(() => {

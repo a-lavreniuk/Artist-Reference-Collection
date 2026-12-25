@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CardRecord } from '../../services/db';
 import { readGridSize } from '../../layout/gridSizePreference';
 import { GALLERY_MAX_CARDS_IN_MEMORY, GALLERY_PAGE_INITIAL, GALLERY_PAGE_MORE } from './galleryQuery';
-import { mergeCardsSrcMap, peekCardsSrcMap, preloadDecodedImages } from './galleryMediaCache';
+import { resolveCardsSrcMap } from './galleryMediaCache';
 
 type FetchPage = (offset: number, limit: number) => Promise<CardRecord[]>;
 
@@ -38,9 +38,8 @@ export function usePaginatedRemoteFeed({ enabled, fetchPage, resetKey }: Options
     setError(null);
     setHasMore(rows.length === take);
     const gridSize = readGridSize();
-    const peek = peekCardsSrcMap(rows, gridSize);
-    const base = append ? { ...srcMapRef.current, ...peek } : peek;
-    const resolved = await mergeCardsSrcMap(rows, base, gridSize);
+    const page = await resolveCardsSrcMap(rows, gridSize);
+    const resolved = append ? { ...srcMapRef.current, ...page } : page;
     if (seq !== seqRef.current) return;
     const mergedCards = append ? [...cardsRef.current, ...rows] : rows;
     const trimmedCards =
@@ -58,7 +57,6 @@ export function usePaginatedRemoteFeed({ enabled, fetchPage, resetKey }: Options
     srcMapRef.current = trimmedSrc;
     setOffset((prev) => (append ? prev + rows.length : rows.length));
     hadDataRef.current = true;
-    void preloadDecodedImages(Object.values(trimmedSrc));
   }, []);
 
   const reloadFromStart = useCallback(async () => {

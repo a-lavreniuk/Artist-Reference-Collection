@@ -4,9 +4,13 @@ export const ARC_CARDS_CHANGED_EVENT = 'arc:cards-changed';
 export const ARC_COLLECTIONS_CHANGED_EVENT = 'arc:collections-changed';
 export const ARC_MOODBOARD_BOARD_CHANGED_EVENT = 'arc:moodboard-board-changed';
 
-export function notifyCardsChanged(): void {
+// Only use this detail for edits that leave the active card set intact.
+// Tag changes also dispatch ARC_TAGS_CHANGED_EVENT for catalog subscribers.
+export type CardEdit = { cardIds: readonly string[]; collectionsChanged: boolean };
+
+export function notifyCardsChanged(detail?: CardEdit): void {
   if (typeof window === 'undefined') return;
-  window.dispatchEvent(new CustomEvent(ARC_CARDS_CHANGED_EVENT));
+  window.dispatchEvent(new CustomEvent(ARC_CARDS_CHANGED_EVENT, { detail }));
 }
 
 export function notifyCollectionsChanged(): void {

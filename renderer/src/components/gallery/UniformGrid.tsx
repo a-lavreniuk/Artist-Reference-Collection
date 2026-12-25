@@ -11,7 +11,7 @@ import {
 import { useContainerWidth, useMasonryColumnCount } from '../masonry/useMasonryColumnCount';
 import { handleGridArrowKey } from '../masonry/masonryKeyboard';
 import { GALLERY_CARD_ATTRIBUTE, focusGalleryCardById } from './galleryArrowNavigation';
-import { useMasonryVirtualRange } from '../masonry/useMasonryVirtualRange';
+import { useMasonryVirtualRange, useRenderedIndices } from '../masonry/useMasonryVirtualRange';
 import {
   MASONRY_LOADING_SKELETON_COUNT,
   MASONRY_OVERSCAN_FACTOR,
@@ -134,6 +134,7 @@ export default function UniformGrid({
     if (focusedId) set.add(focusedId);
     return set;
   }, [virtualRange.visibleIds, focusedId]);
+  const renderedIndices = useRenderedIndices(allIds, visibleIds, virtualize, skeletonIds.length);
 
   const focusItem = useCallback((id: string) => {
     setFocusedId(id);
@@ -162,7 +163,8 @@ export default function UniformGrid({
       onKeyDown={onGridKeyDown}
     >
       <div className="arc-uniform-grid__inner" style={{ height: totalHeight, position: 'relative' }}>
-        {allIds.map((id, index) => {
+        {renderedIndices.map((index) => {
+          const id = allIds[index]!;
           const layout = layouts.get(id);
           if (!layout) return null;
           const isSkeleton = id.startsWith(SKELETON_PREFIX);

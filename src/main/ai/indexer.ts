@@ -479,6 +479,7 @@ async function runIndexingLoop(
       });
       broadcastProgress(indexed, total);
 
+      let lastCountAt = performance.now();
       while (!indexPaused) {
         const queued = pendingCardIds.splice(0, pendingCardIds.length);
         const batchSize = needsSearchCaption(modelId) ? HEAVY_BATCH_SIZE : BATCH_SIZE;
@@ -526,8 +527,13 @@ async function runIndexingLoop(
             if (lastError) broadcastError(lastError);
           }
           db = requireLibraryDb(opened.root);
-          indexed = countIndexedForModel(db, modelId);
-          total = countIndexableImageCards(db);
+          // Keep per-card events, but limit library-wide counts during fast batches.
+          // The final counts below are always read directly from the database.
+          if (performance.now() - lastCountAt >= 500) {
+            indexed = countIndexedForModel(db, modelId);
+            total = countIndexableImageCards(db);
+            lastCountAt = performance.now();
+          }
           lastIndexed = indexed;
           lastTotal = total;
           broadcastProgress(indexed, total);

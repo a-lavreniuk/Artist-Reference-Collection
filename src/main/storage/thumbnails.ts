@@ -48,9 +48,9 @@ async function hashFromRotatedBuffer(input: Buffer, rotate: number): Promise<{ h
   return { hash, hist };
 }
 
-export async function computeImagePhash(inputAbs: string): Promise<ImageDupFingerprint | null> {
+export async function computeImagePhash(inputAbs: string | Buffer): Promise<ImageDupFingerprint | null> {
   try {
-    const input = await readFileBuffer(inputAbs);
+    const input = typeof inputAbs === 'string' ? await readFileBuffer(inputAbs) : inputAbs;
     const rots = [0, 90, 180, 270] as const;
     const rotHashes: [string, string, string, string] = ['', '', '', ''];
     let hist: number[] | null = null;
@@ -104,21 +104,21 @@ export async function generateImageThumbnails(
   thumbLAbs: string,
   computePhash: boolean
 ): Promise<ThumbnailResult> {
-  const meta = await sharp(sourceAbs).metadata();
+  const inputBuf = await readFileBuffer(sourceAbs);
+  const meta = await sharp(inputBuf).metadata();
   const width = meta.width ?? 0;
   const height = meta.height ?? 0;
-  const stats = await sharp(sourceAbs).rotate().stats();
+  const stats = await sharp(inputBuf).rotate().stats();
   const dominantColorHex = dominantFromStats(stats);
 
-  const inputBuf = await readFileBuffer(sourceAbs);
   await Promise.all([
     writeThumbWebp(inputBuf, thumbSAbs, THUMB_S_MAX),
     writeThumbWebp(inputBuf, thumbMAbs, THUMB_M_MAX),
     writeThumbWebp(inputBuf, thumbLAbs, THUMB_L_MAX)
   ]);
 
-  const phash = computePhash ? await computeImagePhash(sourceAbs) : undefined;
-  const palette = await computeImagePalette(sourceAbs);
+  const phash = computePhash ? await computeImagePhash(inputBuf) : undefined;
+  const palette = await computeImagePalette(inputBuf);
   return { dominantColorHex, palette, width, height, ...(phash ? { phash } : {}) };
 }
 
@@ -128,17 +128,17 @@ export async function generateVideoThumbnailsFromFrame(
   thumbMAbs: string,
   thumbLAbs: string
 ): Promise<ThumbnailResult> {
-  const meta = await sharp(frameJpegAbs).metadata();
+  const inputBuf = await readFileBuffer(frameJpegAbs);
+  const meta = await sharp(inputBuf).metadata();
   const width = meta.width ?? 0;
   const height = meta.height ?? 0;
-  const stats = await sharp(frameJpegAbs).stats();
+  const stats = await sharp(inputBuf).stats();
   const dominantColorHex = dominantFromStats(stats);
-  const inputBuf = await readFileBuffer(frameJpegAbs);
   await Promise.all([
     writeThumbWebp(inputBuf, thumbSAbs, THUMB_S_MAX),
     writeThumbWebp(inputBuf, thumbMAbs, THUMB_M_MAX),
     writeThumbWebp(inputBuf, thumbLAbs, THUMB_L_MAX)
   ]);
-  const palette = await computeImagePalette(frameJpegAbs);
+  const palette = await computeImagePalette(inputBuf);
   return { dominantColorHex, palette, width, height };
 }

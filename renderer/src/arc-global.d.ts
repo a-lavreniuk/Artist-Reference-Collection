@@ -217,6 +217,8 @@ declare global {
           dateModified?: string;
         }>
       ) => Promise<void>;
+      storageChangeCardMembership: (change: import('@arc-main-shared/cardMembership').CardMembershipChange) => Promise<string[]>;
+      storageSoftDeleteCards: (cards: Array<{ cardId: string; libraryId?: string }>) => Promise<void>;
       storageSoftDeleteCard: (cardId: string, libraryId?: string) => Promise<void>;
       storageRestoreCard: (
         payload:
@@ -505,6 +507,7 @@ declare global {
         thresholdPct: number;
       }>;
       runDuplicateScan?: (payload?: {
+        fromAlert?: boolean;
         thresholdPct?: number;
         resetSession?: boolean;
         scope?: { mode: 'current' | 'all' | 'ids'; libraryIds?: string[] };

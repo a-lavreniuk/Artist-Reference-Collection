@@ -19,7 +19,7 @@ function similarityBitsPct(hashA: string, hashB: string): number {
   return 100 * (1 - hamming(hashA, hashB) / denom);
 }
 
-function histogramSimilarityPct(a: number[], b: number[]): number {
+export function histogramSimilarityPct(a: number[], b: number[]): number {
   let l1 = 0;
   const n = Math.min(a.length, b.length);
   for (let i = 0; i < n; i++) l1 += Math.abs(a[i]! - b[i]!);
@@ -35,7 +35,11 @@ export function similarityCombined(a: ImageDupFingerprint, b: ImageDupFingerprin
     }
   }
   const histSim = histogramSimilarityPct(a.hist, b.hist);
-  return STRUCT_WEIGHT * bestStruct + HIST_WEIGHT * histSim;
+  return combinedScore(bestStruct, histSim);
+}
+
+export function combinedScore(structural: number, histogram: number): number {
+  return STRUCT_WEIGHT * structural + HIST_WEIGHT * histogram;
 }
 
 export function isExactSha256(a: string, b: string): boolean {

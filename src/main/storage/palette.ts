@@ -99,7 +99,7 @@ export async function getCardDisplayPaletteRows(
 
 /** Палитра для поиска по цвету (mode search: до 20 свотчей, 128×128). */
 export async function computeImagePalette(
-  sourceAbs: string,
+  sourceAbs: string | Buffer,
   mode: PaletteMode = 'search'
 ): Promise<PaletteSwatch[]> {
   const sampleSize = mode === 'search' ? PALETTE_SIZE_SEARCH : 72;

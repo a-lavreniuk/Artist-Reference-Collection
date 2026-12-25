@@ -151,11 +151,7 @@ export async function readCardJson(libraryRoot: string, cardId: string): Promise
 
 export async function deleteCardFolder(libraryRoot: string, cardId: string): Promise<void> {
   const dir = cardDirAbs(libraryRoot, cardId);
-  try {
-    await rm(dir, { recursive: true, force: true });
-  } catch {
-    /* ignore */
-  }
+  await rm(dir, { recursive: true, force: true });
 }
 
 export function cardJsonExistsSync(libraryRoot: string, cardId: string): boolean {

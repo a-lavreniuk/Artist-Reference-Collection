@@ -35,7 +35,7 @@ export default function ConfirmTypeToDeleteModal({
   const [busy, setBusy] = useState(false);
   const [mismatchSubmitted, setMismatchSubmitted] = useState(false);
 
-  const isMatch = input === confirmName;
+  const isMatch = confirmName.length > 0 && input === confirmName;
   const fieldDanger = mismatchSubmitted && !isMatch;
   const busyLabel = busyConfirmLabel ?? `${confirmLabel}…`;
 
@@ -93,7 +93,18 @@ export default function ConfirmTypeToDeleteModal({
           </header>
           <div className="arc-modal__body">
             <div className="arc-modal__slot">
-              <p className="arc-modal__slot-text">{message}</p>
+              <p className="arc-modal__slot-text">
+                {message} Для подтверждения введите «<button
+                  type="button"
+                  className="inline-link"
+                  disabled={busy}
+                  aria-label={`Вставить «${confirmName}»`}
+                  onClick={() => {
+                    setInput(confirmName);
+                    setMismatchSubmitted(false);
+                  }}
+                >{confirmName}</button>» или нажмите на текст в кавычках.
+              </p>
               <label
                 className={`field input-live${input ? ' has-value' : ''}${fieldDanger ? ' field-error' : ''}`}
                 data-live-input
@@ -102,6 +113,8 @@ export default function ConfirmTypeToDeleteModal({
                   className="input"
                   type="text"
                   value={input}
+                  disabled={busy}
+                  aria-label="Текст подтверждения"
                   onChange={(event) => {
                     setInput(event.target.value);
                     setMismatchSubmitted(false);

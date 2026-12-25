@@ -269,7 +269,6 @@ app.whenReady().then(async () => {
     }
   }
   await startArcMediaServer(libraryRootEarly);
-  await refreshBrandingIconIfNeeded();
   registerArcIpc();
   registerAppPreferencesIpc();
   registerMcpSetupIpc();
@@ -283,19 +282,18 @@ app.whenReady().then(async () => {
   registerOnboardingWindowModeIpc();
   registerAutoImportIpc();
   void applyStoredScreenshotShortcut();
-  void readAppPreferences().then((loadedPrefs) => {
-    restartAutoImportWatcher();
-    if (loadedPrefs.aiSemanticSearchEnabled) scheduleIdleIndexing();
-  });
   registerArcUpdaterIpc();
   registerAiIpc();
   registerDevToolsShortcuts();
 
   setLoadingSplashMilestone(35, 'Загрузка интерфейса…');
   const prefs = await readAppPreferences();
+  restartAutoImportWatcher();
+  if (prefs.aiSemanticSearchEnabled) scheduleIdleIndexing();
   const needsSetup = needsOnboardingSetup(readLibraryRootSync(), prefs.onboardingSetupCompleted);
   const mainWin = createWindow(needsSetup);
   mainWin.webContents.once('did-finish-load', () => {
+    void refreshBrandingIconIfNeeded().catch((error) => console.warn('ARC folder icon', error));
     setLoadingSplashMilestone(55, 'Подготовка данных…');
   });
   void waitForLoadingBootstrapComplete();

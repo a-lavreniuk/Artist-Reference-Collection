@@ -6,6 +6,7 @@ import {
   addSessionSkippedPair,
   checkImportDuplicates,
   FALLBACK_SCAN_LIBRARY_ID,
+  getAlertScanResult,
   getCachedDuplicatePairs,
   getDuplicateThresholdFromSystem,
   isExactDuplicateIncomingFile,
@@ -19,7 +20,7 @@ import {
   type DuplicateScanLibrary,
   type DuplicateScanScope
 } from './duplicateScanService';
-import { pairKey } from './duplicateMatch';
+import { BACKGROUND_DUPLICATE_THRESHOLD_PCT, pairKey } from './duplicateMatch';
 import { allowMediaStagingPaths } from './media/mediaStagingTokens';
 import { listLibrariesFromConfig } from './multiLibrary';
 import { withPreservedActiveDb } from './storage/db';
@@ -40,7 +41,7 @@ import {
   addSkippedDuplicatePairAtRoot,
   ensureLibraryReady,
   getCardByIdFromDb,
-  getCardByIdIsolated,
+  getActiveCardsByIds,
   getLibraryDetailTemplateFromDb,
   listAllTags,
   listCategories,
@@ -119,12 +120,27 @@ function collectionsForRoot(
   return next;
 }
 
-function enrichPairsWithCards(pairs: DuplicatePairDto[]) {
+function enrichPairsWithCards(pairs: DuplicatePairDto[], activeRoot: string) {
   const staging: string[] = [];
+  const idsByRoot = new Map<string, Set<string>>();
+  const include = (root: string, id: string) => {
+    const ids = idsByRoot.get(root) ?? new Set<string>();
+    ids.add(id);
+    idsByRoot.set(root, ids);
+  };
+  for (const pair of pairs) {
+    include(pair.libraryRootA, pair.cardIdA);
+    include(pair.libraryRootB, pair.cardIdB);
+  }
+  const cards = new Map([...idsByRoot].map(([root, ids]) => [root, getActiveCardsByIds(root, ids)]));
+  const tagIds = new Set<string>();
+  for (const rows of cards.values()) {
+    for (const card of rows.values()) for (const id of card.tagIds) tagIds.add(id);
+  }
   const templateByRoot = new Map<string, DetailCardTemplateV1>();
   const collectionsByRoot = new Map<string, ReturnType<typeof listCollections>>();
   const catalogCategories = listCategories();
-  const catalogTags = listAllTags().map((tag) => ({
+  const catalogTags = listAllTags().filter((tag) => tagIds.has(tag.id)).map((tag) => ({
     id: tag.id,
     categoryId: tag.categoryId,
     name: tag.name,
@@ -147,12 +163,12 @@ function enrichPairsWithCards(pairs: DuplicatePairDto[]) {
   const enriched = pairs.map((pair) => {
     const rootA = pair.libraryRootA;
     const rootB = pair.libraryRootB;
-    const rowA = getCardByIdIsolated(rootA, pair.cardIdA);
-    const rowB = getCardByIdIsolated(rootB, pair.cardIdB);
+    const rowA = cards.get(rootA)?.get(pair.cardIdA);
+    const rowB = cards.get(rootB)?.get(pair.cardIdB);
     const recA = rowA ? rowToCardRecord(rowA) : null;
     const recB = rowB ? rowToCardRecord(rowB) : null;
-    const previewAbsA = recA ? previewAbsForRow(rootA, recA) : null;
-    const previewAbsB = recB ? previewAbsForRow(rootB, recB) : null;
+    const previewAbsA = recA && rootA !== activeRoot ? previewAbsForRow(rootA, recA) : null;
+    const previewAbsB = recB && rootB !== activeRoot ? previewAbsForRow(rootB, recB) : null;
     if (previewAbsA) staging.push(previewAbsA);
     if (previewAbsB) staging.push(previewAbsB);
     if (recA) staging.push(path.join(rootA, recA.originalRel.replace(/\//g, path.sep)));
@@ -172,7 +188,7 @@ function enrichPairsWithCards(pairs: DuplicatePairDto[]) {
     };
   });
   allowMediaStagingPaths(staging);
-  return enriched;
+  return enriched.filter((pair) => pair.cardA && pair.cardB);
 }
 
 function parseScanScope(payload: unknown): DuplicateScanScope {
@@ -441,7 +457,8 @@ export function registerDuplicateIpc(
     }
     if (resetSession) resetDuplicateScanSession();
 
-    const scope = parseScanScope(payload);
+    const fromAlert = (payload as { fromAlert?: unknown } | null)?.fromAlert === true;
+    const scope = fromAlert ? { mode: 'current' as const } : parseScanScope(payload);
     const libraries = resolveScanLibraries(root, scope);
     const intraSkippedByLibrary = new Map<string, Set<string>>();
     for (const lib of libraries) {
@@ -452,6 +469,26 @@ export function registerDuplicateIpc(
     }
     const container = resolveContainerPathForDuplicates();
     const crossSkipped = container ? loadCrossSkippedPairKeys(container) : new Set<string>();
+
+    if (fromAlert) {
+      thresholdPct = BACKGROUND_DUPLICATE_THRESHOLD_PCT;
+      const cached = getAlertScanResult(root);
+      const lib = libraries[0];
+      if (cached && lib && lib.path === root) {
+        const skipped = intraSkippedByLibrary.get(lib.id);
+        const pending = cached.pairs
+          .filter((pair) => !skipped?.has(pairKey(pair.cardIdA, pair.cardIdB)))
+          .slice(0, MAX_DUPLICATE_PAIRS_IPC)
+          .map((pair) => ({
+            ...pair, libraryIdA: lib.id, libraryIdB: lib.id,
+            libraryNameA: lib.name, libraryNameB: lib.name
+          }));
+        const pairs = enrichPairsWithCards(pending, root);
+        const spaceSavedBytes = pairs.reduce((sum, pair) =>
+          sum + Math.min(pair.cardA?.fileSize ?? 0, pair.cardB?.fileSize ?? 0), 0);
+        return { ...cached, thresholdPct, pairs, spaceSavedBytes, duplicatesFound: pairs.length, busy: false };
+      }
+    }
 
     const startedAt = Date.now();
     const sender = event.sender;
@@ -474,7 +511,7 @@ export function registerDuplicateIpc(
     });
 
     return {
-      pairs: enrichPairsWithCards(result.pairs.slice(0, MAX_DUPLICATE_PAIRS_IPC)),
+      pairs: enrichPairsWithCards(result.pairs.slice(0, MAX_DUPLICATE_PAIRS_IPC), root),
       thresholdPct,
       scannedCards: result.scannedCards,
       totalCards: result.totalCards,

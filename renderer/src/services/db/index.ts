@@ -93,6 +93,7 @@ export {
   updateCardPayload,
   wipeCustomFieldValues,
   softDeleteCard,
+  softDeleteCards,
   restoreCard,
   permanentDeleteCard,
   emptyTrash,

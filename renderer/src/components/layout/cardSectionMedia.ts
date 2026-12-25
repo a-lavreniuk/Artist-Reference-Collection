@@ -11,7 +11,7 @@ const defaultState: CardSectionMediaState = {
 
 export const CardSectionMediaContext = createContext<CardSectionMediaState>(defaultState);
 
-/** Синхронная копия для preloadDecodedImages вне React. */
+/** Синхронная копия для проверки активности раздела вне React. */
 let mediaActiveSync: CardSectionMediaState = { ...defaultState };
 
 export function syncCardSectionMediaActive(state: CardSectionMediaState): void {

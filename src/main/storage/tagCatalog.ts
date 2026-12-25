@@ -345,27 +345,35 @@ export function recomputeAllCatalogTagUsage(
 export function refreshCatalogTagUsage(tagIds?: readonly string[]): void {
   if (tagIds?.length === 0) return;
   const libraries = readLibraryRootConfigSync().libraries ?? [];
-  const countForTag = (tagId: string): number => {
-    let count = 0;
-    for (const library of libraries) {
-      const child = openChildIndexDb(library.path);
-      if (!child) continue;
-      try {
-        const row = child.prepare(`SELECT COUNT(*) AS n FROM card_tags ct
+  const catalog = openTagCatalogDb();
+  if (!catalog) return;
+  const ids = tagIds ? [...new Set(tagIds)] : undefined;
+  const counts = new Map<string, number>();
+  for (const library of libraries) {
+    const child = openChildIndexDb(library.path);
+    if (!child) continue;
+    try {
+      // SQLite limits bind parameters. Reuse this connection across chunks.
+      for (let i = 0; i < (ids?.length ?? 1); i += 500) {
+        const batch = ids?.slice(i, i + 500);
+        const filter = batch ? `WHERE ct.tag_id IN (${batch.map(() => '?').join(',')})` : '';
+        const rows = child.prepare(`SELECT ct.tag_id AS id, COUNT(*) AS n FROM card_tags ct
           INNER JOIN cards c ON c.id = ct.card_id AND COALESCE(c.is_deleted, 0) = 0
-          WHERE ct.tag_id = ?`).get(tagId) as { n: number };
-        count += Number(row?.n ?? 0);
-      } finally {
-        try { child.close(); } catch { /* ignore */ }
+          ${filter} GROUP BY ct.tag_id`).all(...(batch ?? [])) as Array<{ id: string; n: number }>;
+        for (const row of rows) counts.set(row.id, (counts.get(row.id) ?? 0) + row.n);
       }
+    } finally {
+      child.close();
     }
-    return count;
-  };
-  if (tagIds) {
-    for (const tagId of new Set(tagIds)) setCatalogTagUsage(tagId, countForTag(tagId));
-  } else {
-    recomputeAllCatalogTagUsage(countForTag);
   }
+  catalog.transaction(() => {
+    if (!ids) {
+      recomputeAllCatalogTagUsage((id) => counts.get(id) ?? 0);
+      return;
+    }
+    const update = catalog.prepare('UPDATE tags SET usage_count = ? WHERE id = ?');
+    for (const id of ids) update.run(counts.get(id) ?? 0, id);
+  })();
 }
 
 export function getCatalogMeta(key: string): string | null {

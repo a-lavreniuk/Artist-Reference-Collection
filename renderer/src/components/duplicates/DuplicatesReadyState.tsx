@@ -26,7 +26,7 @@ type Props = {
 
 function formatEta(etaMs: number | null): string | null {
   if (etaMs == null || !Number.isFinite(etaMs) || etaMs <= 0) return null;
-  const totalSec = Math.round(etaMs / 1000);
+  const totalSec = Math.max(1, Math.round(etaMs / 1000));
   if (totalSec < 60) return `${totalSec} сек`;
   const min = Math.round(totalSec / 60);
   return `${min} мин`;
@@ -49,7 +49,8 @@ export default function DuplicatesReadyState({
   selectedLibraryIds = [],
   onSelectedLibraryIdsChange
 }: Props) {
-  const eta = scanning && progress ? formatEta(progress.etaMs) : null;
+  const preparing = progress && progress.totalCards > 0 && progress.scannedCards === progress.totalCards;
+  const eta = scanning && progress && !preparing ? formatEta(progress.etaMs) : null;
   const showScope = libraries.length > 1;
   const rootRef = useRef<HTMLDivElement>(null);
   const selectorRef = useRef<HTMLDivElement>(null);
@@ -145,7 +146,9 @@ export default function DuplicatesReadyState({
       <div className="arc-duplicates-fill__body">
         <div className="arc-duplicates-fill__text">
           <h1 className="h1 arc-duplicates-fill__title">Поиск дубликатов</h1>
-          {scanning && progress ? (
+          {scanning && !progress?.totalCards ? (
+            <p className="arc-duplicates-fill__subtitle text-m">Подготавливаем проверку…</p>
+          ) : scanning && progress ? (
             <div className="arc-duplicates-scanning__stats">
               <div className="arc-duplicates-scanning__stat">
                 <span className="text-m arc-duplicates-scanning__stat-label">Карточек просканировано</span>
@@ -159,6 +162,7 @@ export default function DuplicatesReadyState({
                   {formatCount(progress.duplicatesFound)}
                 </span>
               </div>
+              {preparing ? <span className="text-m">Готовим список…</span> : null}
               {eta ? (
                 <div className="arc-duplicates-scanning__stat">
                   <span className="text-m arc-duplicates-scanning__stat-label">Осталось примерно</span>

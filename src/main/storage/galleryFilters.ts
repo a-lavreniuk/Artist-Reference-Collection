@@ -377,11 +377,14 @@ export function buildGalleryFilterWhere(
   }
 
   const tagIds = (ctx.selectedTagIds ?? []).filter((t) => t.trim());
-  if (tagIds.length) {
+  if (tagIds.length === 1) {
+    wh.push(`${alias}.id IN (SELECT card_id FROM card_tags WHERE tag_id = ?)`);
+    binds.push(tagIds[0]);
+  } else if (tagIds.length > 1) {
     wh.push(
       `${alias}.id IN (
         SELECT card_id FROM card_tags WHERE tag_id IN (${tagIds.map(() => '?').join(',')})
-        GROUP BY card_id HAVING COUNT(DISTINCT tag_id) = ?
+        GROUP BY card_id HAVING COUNT(*) = ?
       )`
     );
     binds.push(...tagIds, tagIds.length);

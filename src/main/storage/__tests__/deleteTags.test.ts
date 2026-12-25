@@ -51,6 +51,7 @@ import {
   closeTagCatalogDb,
   listAllCatalogTags,
   openTagCatalogDb,
+  refreshCatalogTagUsage,
   upsertCatalogCategory,
   upsertCatalogTag
 } from '../tagCatalog';
@@ -152,6 +153,24 @@ describe.skipIf(!sqliteOk)('deleteTagsInStorage', () => {
   afterEach(() => {
     closeTagCatalogDb();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('counts shared tags across libraries and resets zero counts, ignoring trash', () => {
+    seedLibrary({ first: ['tag-a', 'keep'], second: ['tag-b'] });
+    const copy = path.join(state.parentPath, 'Lib2');
+    fs.cpSync(LIB_PATH(), copy, { recursive: true });
+    state.libraries.push({ id: 'lib-2', name: 'Lib2', path: copy });
+    const db = childDb();
+    db.prepare('UPDATE cards SET is_deleted = 1 WHERE id = ?').run('second');
+    db.close();
+    const counts = () => Object.fromEntries(listAllCatalogTags().map((tag) => [tag.id, tag.usageCount]));
+    refreshCatalogTagUsage(['tag-a', 'tag-b', 'tag-a']);
+    expect(counts()).toEqual({ 'tag-a': 2, 'tag-b': 1, keep: 0 });
+    refreshCatalogTagUsage();
+    expect(counts().keep).toBe(2);
+    state.libraries.pop();
+    refreshCatalogTagUsage(['tag-b']);
+    expect(counts()['tag-b']).toBe(0);
   });
 
   it('снимает метки с карточек и убирает их из каталога', async () => {

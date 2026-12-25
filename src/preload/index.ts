@@ -174,6 +174,10 @@ contextBridge.exposeInMainWorld('arc', {
     ipcRenderer.invoke('arc:storage-patch-library-settings', payload),
   storageInsertCardsMetadata: (cards: unknown) =>
     ipcRenderer.invoke('arc:storage-insert-cards-metadata', cards),
+  storageChangeCardMembership: (change: unknown) =>
+    ipcRenderer.invoke('arc:storage-change-card-membership', change) as Promise<string[]>,
+  storageSoftDeleteCards: (cards: Array<{ cardId: string; libraryId?: string }>) =>
+    ipcRenderer.invoke('arc:storage-soft-delete-cards', cards),
   storageSoftDeleteCard: (cardId: string, libraryId?: string) =>
     ipcRenderer.invoke(
       'arc:storage-soft-delete-card',
@@ -285,6 +289,7 @@ contextBridge.exposeInMainWorld('arc', {
   scanDuplicatePairs: (payload?: { thresholdPct?: number; resetSession?: boolean }) =>
     ipcRenderer.invoke('arc:scan-duplicate-pairs', payload ?? {}),
   runDuplicateScan: (payload?: {
+    fromAlert?: boolean;
     thresholdPct?: number;
     resetSession?: boolean;
     scope?: { mode: 'current' | 'all' | 'ids'; libraryIds?: string[] };

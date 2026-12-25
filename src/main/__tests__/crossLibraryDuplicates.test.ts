@@ -13,6 +13,7 @@ vi.mock('electron', () => ({
 import { pairKey, scopedPairKey } from '../duplicateMatch';
 import {
   collectDuplicatePairsFromIndex,
+  similarityForPair,
   type DuplicateScanIndexItem
 } from '../duplicateScanPairs';
 import {
@@ -54,6 +55,26 @@ describe('scopedPairKey', () => {
 });
 
 describe('collectDuplicatePairsFromIndex', () => {
+  it('matches exhaustive comparison across rotations, thresholds and near misses', () => {
+    const index = Array.from({ length: 32 }, (_, i) => {
+      const bits = Array.from({ length: 64 }, (_, j) => j % 13 === 0 && (i & (1 << (j / 13))) ? '1' : '0').join('');
+      const hashes = Array.from({ length: 4 }, (_, j) => j === i % 4 ? bits : ((i * 4 + j).toString(2).padStart(8, '0')).repeat(8));
+      return item({ libraryId: 'a', id: String(i), sha256: i < 2 ? 'shared' : null,
+        phash: { rotHashes: hashes as typeof samePhash.rotHashes, hist: [0.5, 0.5] } });
+    });
+    for (const threshold of [70, 85, 95, 99, 100]) {
+      const expected: string[] = [];
+      for (const [i, a] of index.entries()) {
+        for (const b of index.slice(i + 1)) {
+          const { similarity } = similarityForPair(a.sha256, b.sha256, a.phash, b.phash);
+          if (similarity >= threshold) expected.push([a.id, b.id, Math.round(similarity * 10) / 10].join(':'));
+        }
+      }
+      const actual = collectDuplicatePairsFromIndex(index, threshold, () => false);
+      expect(actual.map((p) => [p.cardIdA, p.cardIdB, p.similarity].join(':')).sort()).toEqual(expected.sort());
+    }
+  });
+
   it('finds exact SHA pairs across libraries and intra pairs in a mixed list', () => {
     const index = [
       item({ libraryId: 'a', libraryName: 'Alpha', id: 'c1', sha256: 'same-hash' }),

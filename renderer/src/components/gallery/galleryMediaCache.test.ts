@@ -7,6 +7,7 @@ import {
   peekCardsSrcMap,
   peekPreloadedCardDetailOriginal,
   preloadCardDetailOriginals,
+  resolveCardsSrcMap,
   refreshMediaServerOrigin
 } from './galleryMediaCache';
 
@@ -105,5 +106,48 @@ describe('galleryMediaCache origin + sect', () => {
     expect(hrefs['card-1']).toContain('original.jpg');
     expect(peekPreloadedCardDetailOriginal('card-1')).toBe(hrefs['card-1']);
     expect(decode).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolves shared legacy paths once and reuses the result in the section', async () => {
+    const path = 'legacy/shared.jpg';
+    const toFileUrls = vi.fn().mockResolvedValue({ [path]: 'file:///shared.jpg' });
+    Object.assign(window.arc, { toFileUrls });
+    const cards = ['a', 'b'].map((id) => cardStub({ id, thumbMRelativePath: path }));
+    const result = await resolveCardsSrcMap(cards, 'm', 'gallery');
+    expect(result).toEqual({ a: 'file:///shared.jpg', b: 'file:///shared.jpg' });
+    expect(await resolveCardsSrcMap(cards, 'm', 'gallery')).toEqual(result);
+    expect(toFileUrls).toHaveBeenCalledExactlyOnceWith([path]);
+  });
+
+  it('limits concurrent decodes across requests and shares overlapping URLs', async () => {
+    vi.mocked(window.arc.getMediaServerOrigin).mockReturnValue('http://127.0.0.1:5555');
+    let active = 0;
+    let peak = 0;
+    const decode = vi.fn(async () => {
+      peak = Math.max(peak, ++active);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      active--;
+    });
+    vi.stubGlobal('Image', class { decode = decode; });
+    const cards = Array.from({ length: 10 }, (_, i) =>
+      cardStub({ id: String(i), originalRelativePath: 'cards/' + i + '/original.jpg' })
+    );
+    await Promise.all([preloadCardDetailOriginals(cards, 'm'), preloadCardDetailOriginals(cards, 'm')]);
+    expect(peak).toBe(2);
+    expect(decode).toHaveBeenCalledTimes(10);
+  });
+
+  it('discards queued originals on close or library change', async () => {
+    const decode = vi.fn();
+    vi.stubGlobal('Image', class { decode = decode; });
+    const controller = new AbortController();
+    const first = preloadCardDetailOriginals([cardStub()], 'm', controller.signal);
+    controller.abort();
+    await first;
+    const second = preloadCardDetailOriginals([cardStub()], 'm');
+    clearGalleryMediaUrlCache();
+    await second;
+    expect(decode).not.toHaveBeenCalled();
+    expect(peekPreloadedCardDetailOriginal('card-1')).toBeUndefined();
   });
 });

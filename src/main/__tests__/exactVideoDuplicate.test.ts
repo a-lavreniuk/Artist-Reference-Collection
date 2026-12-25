@@ -15,7 +15,9 @@ vi.mock('../storage/libraryStorage', () => ({
 }));
 
 import { openLibraryDb } from '../storage/db';
-import { findExactDuplicateVideoCard, isExactDuplicateIncomingFile } from '../duplicateScanService';
+import sharp from 'sharp';
+import { computeImagePhash, generateImageThumbnails } from '../storage/thumbnails';
+import { checkImportDuplicates, findExactDuplicateVideoCard, isExactDuplicateIncomingFile } from '../duplicateScanService';
 
 describe('exact video duplicate detection', () => {
   const tempRoots: string[] = [];
@@ -30,6 +32,22 @@ describe('exact video duplicate detection', () => {
     tempRoots.push(dir);
     return dir;
   }
+
+  it('keeps visual matches of different sizes and generates equivalent fingerprints from a buffer', async () => {
+    const root = await tempDir('arc-import-image-');
+    const file = path.join(root, 'sample.png');
+    await sharp({ create: { width: 120, height: 80, channels: 3, background: '#336699' } }).png().toFile(file);
+    const result = await generateImageThumbnails(file, path.join(root, 's.webp'),
+      path.join(root, 'm.webp'), path.join(root, 'l.webp'), true);
+    expect(result.phash).toBeTruthy();
+    expect(result.phash).toEqual(await computeImagePhash(file));
+    vi.mocked(openLibraryDb).mockReturnValue({
+      prepare: () => ({ all: () => [{
+        id: 'existing', originalRel: 'other.png', fileSize: 1, phashJson: JSON.stringify(result.phash)
+      }] })
+    } as never);
+    expect(await checkImportDuplicates(root, [file])).toMatchObject([{ existingCardId: 'existing', similarity: 100 }]);
+  });
 
   it('finds exact duplicate video by SHA-256', async () => {
     const libraryRoot = await tempDir('arc-video-dup-');

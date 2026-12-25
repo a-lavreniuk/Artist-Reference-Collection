@@ -10,7 +10,7 @@ export default function ConfirmDeleteLibraryModal({ libraryName, onClose, onConf
   return (
     <ConfirmTypeToDeleteModal
       title="Удалить библиотеку?"
-      message="Удаление библиотеки сотрёт её папку и все файлы на диске. Это действие не обратимо. Пожалуйста, введите название библиотеки, чтобы подтвердить удаление."
+      message="Удаление библиотеки сотрёт её папку и все файлы на диске. Это действие нельзя отменить."
       confirmName={libraryName}
       titleId="arcDeleteLibraryTitle"
       panelId="confirm-delete-library-modal"

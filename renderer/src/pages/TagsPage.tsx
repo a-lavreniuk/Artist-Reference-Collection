@@ -39,7 +39,7 @@ import {
   undoDeleteTags,
   getAllCategories,
   getCategoryStats,
-  getTagsByCategory,
+  readTagsUnified,
   invalidateTagsCache,
   mergeTags,
   moveTagToCategory,
@@ -87,12 +87,11 @@ export default function TagsPage() {
 
   const load = useCallback(async () => {
     invalidateTagsCache();
-    const cats = await getAllCategories();
-    const tagLists = await Promise.all(cats.map((c) => getTagsByCategory(c.id)));
-    const nextTags: Record<string, TagRecord[]> = {};
-    cats.forEach((c, i) => {
-      nextTags[c.id] = tagLists[i] ?? [];
-    });
+    const [cats, tags] = await Promise.all([getAllCategories(), readTagsUnified()]);
+    const nextTags: Record<string, TagRecord[]> = Object.create(null);
+    for (const category of cats) nextTags[category.id] = [];
+    for (const tag of tags) nextTags[tag.categoryId]?.push(tag);
+    for (const list of Object.values(nextTags)) list.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
     setCategories(cats);
     setTagsByCategory(nextTags);
   }, []);
@@ -100,15 +99,19 @@ export default function TagsPage() {
   useEffect(() => {
     void load();
     const onRefresh = () => void load();
+    const onCardsChanged = (event: Event) => {
+      // Known edits either leave tags alone or emit their own tags event.
+      if (!Array.isArray((event as CustomEvent).detail?.cardIds)) onRefresh();
+    };
     window.addEventListener(ARC_CATEGORIES_CHANGED_EVENT, onRefresh);
     window.addEventListener(ARC_TAGS_CHANGED_EVENT, onRefresh);
-    window.addEventListener(ARC_CARDS_CHANGED_EVENT, onRefresh);
+    window.addEventListener(ARC_CARDS_CHANGED_EVENT, onCardsChanged);
     window.addEventListener('storage', onRefresh);
     window.addEventListener('arc:library-changed', onRefresh);
     return () => {
       window.removeEventListener(ARC_CATEGORIES_CHANGED_EVENT, onRefresh);
       window.removeEventListener(ARC_TAGS_CHANGED_EVENT, onRefresh);
-      window.removeEventListener(ARC_CARDS_CHANGED_EVENT, onRefresh);
+      window.removeEventListener(ARC_CARDS_CHANGED_EVENT, onCardsChanged);
       window.removeEventListener('storage', onRefresh);
       window.removeEventListener('arc:library-changed', onRefresh);
     };

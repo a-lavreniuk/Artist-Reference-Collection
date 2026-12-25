@@ -256,65 +256,40 @@ export async function resolveCardsSrcMap(
   gridSize: GridSize = 'm',
   sect?: MediaSectionTab
 ): Promise<Record<string, string>> {
-  const relByCard = new Map<string, string>();
-  const bustByCard = new Map<string, string | undefined>();
-  const libByCard = new Map<string, string | undefined>();
+  const next: Record<string, string> = {};
+  const pending = new Map<string, CardRecord[]>();
   for (const card of cards) {
     const rel = cardThumbRel(card, gridSize);
-    if (rel) {
-      relByCard.set(card.id, rel);
-      bustByCard.set(card.id, card.dateModified);
-      libByCard.set(card.id, card.libraryId);
-    }
-  }
-
-  const next: Record<string, string> = {};
-  const needIpc: string[] = [];
-
-  for (const [cardId, rel] of relByCard) {
-    const libraryId = libByCard.get(cardId);
-    const cached = peekCachedMediaUrl(rel, sect, libraryId);
+    if (!rel) continue;
+    const cached = peekCachedMediaUrl(rel, sect, card.libraryId);
     if (cached) {
-      next[cardId] = cached;
+      next[card.id] = cached;
       continue;
     }
-    const local = buildLibraryMediaUrl(rel, sect, bustByCard.get(cardId), libraryId);
+    const local = buildLibraryMediaUrl(rel, sect, card.dateModified, card.libraryId);
     if (local) {
-      rememberMediaUrl(rel, local, sect, libraryId);
-      next[cardId] = local;
-    } else {
-      needIpc.push(rel);
+      rememberMediaUrl(rel, local, sect, card.libraryId);
+      next[card.id] = local;
+      continue;
     }
+    const group = pending.get(rel);
+    if (group) group.push(card);
+    else pending.set(rel, [card]);
   }
 
-  if (needIpc.length > 0 && window.arc?.toFileUrls) {
-    const batch = await window.arc.toFileUrls(needIpc);
-    for (const [rel, href] of Object.entries(batch)) {
-      rememberMediaUrl(rel, href, sect);
+  if (!pending.size) return next;
+  const paths = [...pending.keys()];
+  const batch = window.arc?.toFileUrls ? await window.arc.toFileUrls(paths) : null;
+  const fallback = batch ? null : await Promise.all(paths.map((rel) => resolveMediaUrl(rel)));
+  paths.forEach((rel, index) => {
+    const stable = rel.replace(/\\/g, '/');
+    const href = batch ? batch[stable] ?? batch[rel] : fallback?.[index];
+    if (!href) return;
+    for (const card of pending.get(rel)!) {
+      rememberMediaUrl(rel, href, sect, card.libraryId);
+      next[card.id] = href;
     }
-    for (const [cardId, rel] of relByCard) {
-      if (next[cardId]) continue;
-      const stable = rel.replace(/\\/g, '/');
-      const href = batch[stable] ?? batch[rel];
-      if (href) next[cardId] = href;
-    }
-  } else if (needIpc.length > 0) {
-    const entries = await Promise.all(
-      needIpc.map(async (rel) => {
-        const href = await resolveMediaUrl(rel);
-        return href ? ([rel, href] as const) : null;
-      })
-    );
-    const hrefByRel = new Map<string, string>();
-    for (const row of entries) {
-      if (row) hrefByRel.set(row[0], row[1]);
-    }
-    for (const [cardId, rel] of relByCard) {
-      if (next[cardId]) continue;
-      const href = hrefByRel.get(rel);
-      if (href) next[cardId] = href;
-    }
-  }
+  });
 
   return next;
 }
@@ -329,15 +304,13 @@ export async function mergeCardsSrcMap(
   return { ...base, ...resolved };
 }
 
-/** No-op — preload decode отключён. */
-export function cancelGalleryMediaPreloads(): void {}
+let preloadGeneration = 0;
+const activeDecodes = new Map<string, Promise<void>>();
+const MAX_ACTIVE_DECODES = 2;
 
-/** Отключено: decode через <img loading="lazy"> в GalleryThumb. */
-export async function preloadDecodedImages(
-  _urls: readonly string[],
-  _limit = 24,
-  _mediaTab?: MainTabKey
-): Promise<void> {}
+export function cancelGalleryMediaPreloads(): void {
+  preloadGeneration++;
+}
 
 const MAX_PRELOADED_DETAIL_ORIGINALS = 32;
 const preloadedOriginalByCardId = new Map<string, string>();
@@ -359,7 +332,7 @@ function rememberPreloadedOriginal(cardId: string, href: string): void {
   }
 }
 
-async function decodeImageHref(href: string): Promise<void> {
+async function decodeImageHref(href: string, generation: number): Promise<void> {
   if (decodedOriginalHrefs.has(href)) return;
   if (typeof Image === 'undefined') return;
   const img = new Image();
@@ -374,6 +347,7 @@ async function decodeImageHref(href: string): Promise<void> {
         img.onerror = () => reject(new Error('image decode failed'));
       });
     }
+    if (generation !== preloadGeneration) return;
     decodedOriginalHrefs.add(href);
     if (decodedOriginalHrefs.size > MAX_PRELOADED_DETAIL_ORIGINALS) {
       const oldest = decodedOriginalHrefs.values().next().value;
@@ -384,31 +358,45 @@ async function decodeImageHref(href: string): Promise<void> {
   }
 }
 
-/** Реальный decode оригиналов для деталки (в отличие от no-op preloadDecodedImages). */
 export async function preloadCardDetailOriginals(
   cards: readonly CardRecord[],
-  gridSize: GridSize
+  gridSize: GridSize,
+  signal?: AbortSignal
 ): Promise<Record<string, string>> {
+  const generation = preloadGeneration;
+  const cancelled = () => signal?.aborted || generation !== preloadGeneration;
   const next: Record<string, string> = {};
-  await Promise.all(
-    cards.map(async (card) => {
-      if (card.type !== 'image') return;
-      const peeked = preloadedOriginalByCardId.get(card.id);
-      if (peeked) {
-        next[card.id] = peeked;
-        return;
-      }
+  let cursor = 0;
+
+  async function worker() {
+    while (!cancelled() && cursor < cards.length) {
+      const card = cards[cursor++]!;
+      if (card.type !== 'image') continue;
       const href = await resolveCardDetailPreviewUrls(card, gridSize, () => undefined);
-      if (!href) return;
+      if (cancelled()) return;
+      if (!href) continue;
+      while (!activeDecodes.has(href) && activeDecodes.size >= MAX_ACTIVE_DECODES) {
+        await Promise.race(activeDecodes.values());
+        if (cancelled()) return;
+      }
       next[card.id] = href;
       rememberPreloadedOriginal(card.id, href);
-      await decodeImageHref(href);
-    })
-  );
+      if (decodedOriginalHrefs.has(href)) continue;
+      let pending = activeDecodes.get(href);
+      if (!pending) {
+        pending = decodeImageHref(href, generation).finally(() => activeDecodes.delete(href));
+        activeDecodes.set(href, pending);
+      }
+      await pending;
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(cards.length, MAX_ACTIVE_DECODES) }, worker));
   return next;
 }
 
 export function clearGalleryMediaUrlCache(): void {
+  cancelGalleryMediaPreloads();
   urlByRel.clear();
   preloadedOriginalByCardId.clear();
   decodedOriginalHrefs.clear();

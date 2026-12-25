@@ -22,6 +22,14 @@ describe('galleryScopeCache', () => {
     invalidateAllGallerySnapshots();
   });
 
+  it('evicts old searches before a recently revisited feed', () => {
+    for (let i = 0; i < 12; i++) setGallerySnapshot(String(i), emptySnapshot({ settled: true }));
+    getGalleryCacheHit('0');
+    setGallerySnapshot('next', emptySnapshot({ settled: true }));
+    expect(getGalleryCacheHit('0')).toBeDefined();
+    expect(getGalleryCacheHit('1')).toBeUndefined();
+  });
+
   it('не считает пустой snapshot cache hit без settled', () => {
     setGallerySnapshot('all||||{}|addedAt:desc', emptySnapshot());
     expect(isGalleryCacheHit(emptySnapshot())).toBe(false);

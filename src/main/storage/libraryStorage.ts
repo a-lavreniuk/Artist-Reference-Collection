@@ -74,6 +74,7 @@ import {
   invalidateGalleryFilterBoundariesCache
 } from './galleryFilterBoundariesCache';
 import { invalidateGalleryFilterStatsCache } from './galleryFilterStatsCache';
+import type { CardMembershipChange } from '../shared/cardMembership';
 import { refreshCatalogTagUsage } from './tagCatalog';
 import { invalidateShuffleIdCache } from './shuffleIdCache';
 import { ensureShuffleSqlFunctions } from './shuffleOrder';
@@ -273,13 +274,19 @@ export function indexCardRowsFromDb(db: Database.Database, rows: Record<string, 
   return indexCardRowsWithRelations(db, rows);
 }
 
-function syncCardRelations(db: Database.Database, cardId: string, tagIds: string[], collectionIds: string[]): void {
-  db.prepare('DELETE FROM card_tags WHERE card_id = ?').run(cardId);
-  db.prepare('DELETE FROM card_collections WHERE card_id = ?').run(cardId);
-  const insTag = db.prepare('INSERT INTO card_tags (card_id, tag_id) VALUES (?, ?)');
-  for (const tid of tagIds) insTag.run(cardId, tid);
-  const insCol = db.prepare('INSERT INTO card_collections (card_id, collection_id) VALUES (?, ?)');
-  for (const cid of collectionIds) insCol.run(cardId, cid);
+function syncCardRelations(
+  db: Database.Database, cardId: string, tagIds?: string[], collectionIds?: string[]
+): void {
+  if (tagIds) {
+    db.prepare('DELETE FROM card_tags WHERE card_id = ?').run(cardId);
+    const insert = db.prepare('INSERT INTO card_tags (card_id, tag_id) VALUES (?, ?)');
+    for (const id of tagIds) insert.run(cardId, id);
+  }
+  if (collectionIds) {
+    db.prepare('DELETE FROM card_collections WHERE card_id = ?').run(cardId);
+    const insert = db.prepare('INSERT INTO card_collections (card_id, collection_id) VALUES (?, ?)');
+    for (const id of collectionIds) insert.run(cardId, id);
+  }
 }
 
 function recomputeTagUsage(_db?: Database.Database, tagIds?: readonly string[]): void {
@@ -302,17 +309,23 @@ function appendLibraryScopeConditions(scope: LibraryScope | undefined, wh: strin
   }
 }
 
-async function removeCardFromMoodboard(root: string, cardId: string): Promise<void> {
-  const mb = await readMoodboard(root);
-  mb.moodboardCardIds = mb.moodboardCardIds.filter((id) => id !== cardId);
+async function removeCardsFromMoodboard(root: string, ids: Set<string>, snapshot?: ArcMoodboardV1): Promise<void> {
+  if (!ids.size) return;
+  const mb = snapshot ?? await readMoodboard(root);
+  const previous = mb.moodboardCardIds.length;
+  mb.moodboardCardIds = mb.moodboardCardIds.filter((id) => !ids.has(id));
+  let changed = previous !== mb.moodboardCardIds.length;
   if (mb.moodboardBoard && typeof mb.moodboardBoard === 'object') {
     const board = mb.moodboardBoard as Record<string, unknown>;
     if (Array.isArray(board.imageInstances)) {
-      board.imageInstances = board.imageInstances.filter(
-        (x) => !(x && typeof x === 'object' && (x as { cardId?: string }).cardId === cardId)
+      const remaining = board.imageInstances.filter((x) =>
+        !(x && typeof x === 'object' && ids.has((x as { cardId: string }).cardId))
       );
+      changed ||= remaining.length !== board.imageInstances.length;
+      board.imageInstances = remaining;
     }
   }
+  if (!changed) return;
   await writeMoodboard(root, mb);
 }
 
@@ -702,7 +715,7 @@ export async function importMediaFile(
       }
     };
   } catch (err) {
-    await deleteCardFolder(root, cardId);
+    await deleteCardFolder(root, cardId).catch(() => undefined);
     return {
       ok: false,
       error: err instanceof Error ? err.message : `Не удалось импортировать ${baseName}`
@@ -716,7 +729,7 @@ const LIST_CARD_IDS_AROUND_RADIUS_MAX = 64;
 function listCardsFilterParts(
   db: Database.Database,
   params: ListCardsParams
-): { whereSql: string; orderSql: string; binds: unknown[] } {
+): { whereSql: string; orderSql: string; binds: unknown[]; dateDirection?: 'ASC' | 'DESC' } {
   const sort = params.sort ?? DEFAULT_GALLERY_SORT;
   const filters = migrateGalleryAdvancedFiltersShape(params.advancedFilters ?? emptyGalleryAdvancedFilters());
   const template = readLibraryDetailTemplate(db);
@@ -735,6 +748,17 @@ function listCardsFilterParts(
     'c',
     boundaries
   );
+  // The scope is always the first predicate. With no other filters the
+  // NOT NULL column can use idx_cards_deleted_added in either direction.
+  if (sort.field === 'addedAt' && wh.length === 1) {
+    const dateDirection = sort.direction === 'asc' ? 'ASC' : 'DESC';
+    return {
+      whereSql: ` WHERE c.is_deleted = ${params.libraryScope === 'trash' ? 1 : 0}`,
+      orderSql: `ORDER BY c.added_at ${dateDirection}, c.rowid ASC`,
+      dateDirection,
+      binds
+    };
+  }
   const whereSql = wh.length ? ` WHERE ${wh.join(' AND ')}` : '';
   if (sort.field === 'shuffle') {
     ensureShuffleSqlFunctions(db);
@@ -765,8 +789,7 @@ function listCardIdsOnDb(db: Database.Database, params: ListCardsParams): string
   if (limit === 0) return [];
   const { whereSql, orderSql, binds } = listCardsFilterParts(db, params);
   const sql = `SELECT c.id AS id FROM cards c${whereSql} ${orderSql} LIMIT ? OFFSET ?`;
-  const rows = db.prepare(sql).all(...binds, limit, offset) as Array<{ id: string }>;
-  return rows.map((row) => String(row.id));
+  return db.prepare(sql).pluck().all(...binds, limit, offset) as string[];
 }
 
 function listCardIdsAroundOnDb(
@@ -777,7 +800,27 @@ function listCardIdsAroundOnDb(
 ): string[] {
   if (!isPlainCardId(centerId)) return [];
   const r = Math.min(LIST_CARD_IDS_AROUND_RADIUS_MAX, Math.max(0, Math.floor(radius)));
-  const { whereSql, orderSql, binds } = listCardsFilterParts(db, params);
+  const { whereSql, orderSql, binds, dateDirection } = listCardsFilterParts(db, params);
+  if (dateDirection) {
+    const center = db.prepare(
+      `SELECT c.added_at, c.rowid AS position FROM cards c${whereSql} AND c.id = ?`
+    ).safeIntegers().get(centerId) as { added_at: string; position: bigint } | undefined;
+    if (!center) return [];
+    if (!r) return [centerId];
+
+    // Seek to the date first, then break ties in the same order as the page.
+    const side = (before: boolean): string[] => {
+      const ascending = before !== (dateDirection === 'ASC');
+      const cmp = ascending ? '>' : '<';
+      const sql = `SELECT c.id FROM cards c${whereSql}
+        AND c.added_at ${cmp}= ?
+        AND (c.added_at != ? OR c.rowid ${before ? '<' : '>'} ?)
+        ORDER BY c.added_at ${ascending ? 'ASC' : 'DESC'}, c.rowid ${before ? 'DESC' : 'ASC'}
+        LIMIT ?`;
+      return db.prepare(sql).pluck().all(center.added_at, center.added_at, center.position, r) as string[];
+    };
+    return [...side(true).reverse(), centerId, ...side(false)];
+  }
   const sql = `
     WITH ordered AS (
       SELECT c.id AS id, ROW_NUMBER() OVER (${orderSql}) AS rn
@@ -996,6 +1039,7 @@ export async function updateCardInStorage(
   const db = await ensureLibraryReady(root);
   const cardJson = await readCardJson(root, cardId);
   if (!cardJson) throw new Error('Карточка не найдена');
+  const previousTagIds = patch.tagIds ? [...cardJson.tagIds] : [];
 
   if (patch.tagIds) {
     const { getActiveLibraryEntry, readLibraryRootConfigSync } = await import('../librarySessionSnapshot');
@@ -1072,15 +1116,117 @@ export async function updateCardInStorage(
     vals.push(packed.text);
   }
   vals.push(cardId);
-  db.prepare(`UPDATE cards SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
-
+  const update = db.prepare(`UPDATE cards SET ${sets.join(', ')} WHERE id = ?`);
   if (patch.tagIds || patch.collectionIds) {
-    syncCardRelations(db, cardId, cardJson.tagIds, cardJson.collectionIds);
-    recomputeTagUsage(db);
+    db.transaction(() => {
+      update.run(...vals);
+      syncCardRelations(db, cardId, patch.tagIds && cardJson.tagIds, patch.collectionIds && cardJson.collectionIds);
+    })();
+  } else {
+    update.run(...vals);
+  }
+  if (patch.tagIds) {
+    const previous = new Set(previousTagIds);
+    const next = new Set(cardJson.tagIds);
+    recomputeTagUsage(db, [
+      ...previousTagIds.filter((id) => !next.has(id)),
+      ...cardJson.tagIds.filter((id) => !previous.has(id))
+    ]);
   }
 
   // Счётчики фильтров (в т.ч. пользовательских полей) кэшируются в IPC — без сброса список не обновится.
   invalidateGalleryFilterStatsCache();
+}
+
+/** One gallery selection, one catalog refresh. Only changed ids belong in the undo action. */
+export async function changeCardMembership(root: string, change: CardMembershipChange): Promise<string[]> {
+  const ids = [...new Set(change.cardIds)];
+  if (!ids.length) return [];
+  await ensureLibraryReady(root);
+  if (change.kind === 'moodboard') {
+    const board = await readMoodboard(root);
+    const current = new Set(board.moodboardCardIds);
+    const changed = ids.filter((id) => current.has(id) !== change.selected);
+    if (!changed.length) return [];
+    if (change.selected) {
+      board.moodboardCardIds = [...current, ...changed];
+      await writeMoodboard(root, board);
+    } else {
+      await removeCardsFromMoodboard(root, new Set(changed), board);
+    }
+    return changed;
+  }
+
+  const { kind, id, selected } = change;
+  const collections = kind === 'collection' ? listCollections(root) : [];
+  if (kind === 'tag' && selected) {
+    const { getActiveLibraryEntry } = await import('../librarySessionSnapshot');
+    const { filterVisibleTagIds } = await import('./tagCatalog');
+    if (!filterVisibleTagIds([id], getActiveLibraryEntry()?.id ?? null).length) {
+      throw new Error('Метка недоступна в этой библиотеке');
+    }
+  }
+  async function saveCard(cardId: string): Promise<CardJsonV1 | null> {
+    const card = await readCardJson(root, cardId);
+    if (!card || card.id !== cardId) throw new Error('Не удалось прочитать карточку');
+    const current = kind === 'tag' ? card.tagIds : card.collectionIds;
+    if (current.includes(id) === selected) return null;
+    if (kind === 'tag') {
+      card.tagIds = selected ? [...current, id] : current.filter((value) => value !== id);
+    } else {
+      card.collectionIds = selected
+        ? addCollectionToCardIds(current, id, collections)
+        : removeCollectionFromCardIds(current, id, collections);
+      if (card.collectionIds.includes(id) !== selected) return null;
+    }
+    card.dateModified = new Date().toISOString();
+    await writeCardJson(root, card);
+    return card;
+  }
+
+  const changed: string[] = [];
+  try {
+    for (let offset = 0; offset < ids.length; offset += 500) {
+      const batch = ids.slice(offset, offset + 500);
+      const relation = kind === 'tag' ? 'card_tags' : 'card_collections';
+      const column = kind === 'tag' ? 'tag_id' : 'collection_id';
+      const rows = openLibraryDb(root).prepare(
+        `SELECT c.id FROM cards c WHERE c.id IN (${batch.map(() => '?').join(',')})
+         AND COALESCE(c.is_deleted, 0) = 0 AND ${selected ? 'NOT' : ''} EXISTS
+         (SELECT 1 FROM ${relation} r WHERE r.card_id = c.id AND r.${column} = ?)`
+      ).all(...batch, id) as Array<{ id: string }>;
+      const candidates = new Set(rows.map((row) => row.id));
+      const pending = batch.filter((cardId) => candidates.has(cardId));
+      // Bound concurrent file writes and commit all successful files, even
+      // if another card in the same group could not be read or saved.
+      for (let start = 0; start < pending.length; start += 4) {
+        const results = await Promise.allSettled(pending.slice(start, start + 4).map(saveCard));
+        const db = openLibraryDb(root);
+        db.transaction(() => {
+          const touch = db.prepare('UPDATE cards SET date_modified = ? WHERE id = ?');
+          const tag = kind === 'tag' ? db.prepare(selected
+            ? 'INSERT OR IGNORE INTO card_tags (card_id, tag_id) VALUES (?, ?)'
+            : 'DELETE FROM card_tags WHERE card_id = ? AND tag_id = ?') : null;
+          for (const result of results) {
+            if (result.status !== 'fulfilled' || !result.value) continue;
+            const card = result.value;
+            touch.run(card.dateModified, card.id);
+            if (tag) tag.run(card.id, id);
+            else syncCardRelations(db, card.id, undefined, card.collectionIds);
+            changed.push(card.id);
+          }
+        })();
+        const failure = results.find((result) => result.status === 'rejected');
+        if (failure) throw failure.reason;
+      }
+    }
+    return changed;
+  } finally {
+    if (changed.length) {
+      if (kind === 'tag') recomputeTagUsage(undefined, [id]);
+      invalidateGalleryFilterStatsCache();
+    }
+  }
 }
 
 export async function wipeCustomFieldFromLibrary(libraryRoot: string, fieldId: string): Promise<void> {
@@ -1213,22 +1359,35 @@ export async function insertCardMetadata(
 }
 
 export async function softDeleteCardFromStorage(libraryRoot: string, cardId: string): Promise<void> {
+  await softDeleteCardsFromStorage(libraryRoot, [cardId]);
+}
+
+export async function softDeleteCardsFromStorage(libraryRoot: string, cardIds: string[]): Promise<void> {
   const root = path.resolve(libraryRoot);
-  const db = await ensureLibraryReady(root);
-  const cardJson = await readCardJson(root, cardId);
-  if (!cardJson) throw new Error('Карточка не найдена');
-  const deletedAt = new Date().toISOString();
-  cardJson.deletedAt = deletedAt;
-  cardJson.dateModified = deletedAt;
-  await writeCardJson(root, cardJson);
-  db.prepare('UPDATE cards SET is_deleted = 1, deleted_at = ?, date_modified = ? WHERE id = ?').run(
-    deletedAt,
-    deletedAt,
-    cardId
-  );
-  await removeCardFromMoodboard(root, cardId);
-  recomputeTagUsage(db);
-  invalidateGalleryFilterStatsCache();
+  await ensureLibraryReady(root);
+  const removed = new Set<string>();
+  const tags = new Set<string>();
+  try {
+    for (const cardId of new Set(cardIds)) {
+      if (!isPlainCardId(cardId)) throw new Error('Некорректный идентификатор карточки');
+      const card = await readCardJson(root, cardId);
+      if (!card) throw new Error('Карточка не найдена');
+      const deletedAt = new Date().toISOString();
+      card.deletedAt = card.dateModified = deletedAt;
+      await writeCardJson(root, card);
+      openLibraryDb(root).prepare(
+        'UPDATE cards SET is_deleted = 1, deleted_at = ?, date_modified = ? WHERE id = ?'
+      ).run(deletedAt, deletedAt, cardId);
+      removed.add(cardId);
+      for (const id of card.tagIds) tags.add(id);
+    }
+  } finally {
+    if (removed.size) {
+      recomputeTagUsage(undefined, [...tags]);
+      invalidateGalleryFilterStatsCache();
+      await removeCardsFromMoodboard(root, removed);
+    }
+  }
 }
 
 export async function restoreCardFromStorage(libraryRoot: string, cardId: string): Promise<void> {
@@ -1244,7 +1403,7 @@ export async function restoreCardFromStorage(libraryRoot: string, cardId: string
     modified,
     cardId
   );
-  recomputeTagUsage(db);
+  recomputeTagUsage(db, cardJson.tagIds);
   invalidateGalleryFilterStatsCache();
 }
 
@@ -1305,7 +1464,7 @@ export async function importExistingCardFolder(
     serializeAnnotations(sanitizeCardAnnotations(cardJson.annotations ?? [])).text
   );
   syncCardRelations(db, cardId, cardJson.tagIds ?? [], cardJson.collectionIds ?? []);
-  recomputeTagUsage(db);
+  recomputeTagUsage(db, cardJson.tagIds ?? []);
 }
 
 export async function deleteCardFromStorage(libraryRoot: string, cardId: string): Promise<void> {
@@ -1314,10 +1473,12 @@ export async function deleteCardFromStorage(libraryRoot: string, cardId: string)
   }
   const root = path.resolve(libraryRoot);
   const db = await ensureLibraryReady(root);
-  db.prepare('DELETE FROM cards WHERE id = ?').run(cardId);
+  const tags = getCardTags(db, cardId);
   await deleteCardFolder(root, cardId);
-  recomputeTagUsage(db);
-  await removeCardFromMoodboard(root, cardId);
+  openLibraryDb(root).prepare('DELETE FROM cards WHERE id = ?').run(cardId);
+  recomputeTagUsage(undefined, tags);
+  invalidateGalleryFilterStatsCache();
+  await removeCardsFromMoodboard(root, new Set([cardId]));
 }
 
 export async function emptyTrashFromStorage(libraryRoot: string): Promise<number> {
@@ -1327,10 +1488,28 @@ export async function emptyTrashFromStorage(libraryRoot: string): Promise<number
     .prepare('SELECT id FROM cards WHERE COALESCE(is_deleted, 0) = 1')
     .all()
     .map((r) => String((r as { id: string }).id));
-  for (const id of ids) {
-    await deleteCardFromStorage(root, id);
+  return purgeTrashedCards(root, ids);
+}
+
+export async function purgeTrashedCards(root: string, ids: string[]): Promise<number> {
+  if (!ids.length) return 0;
+  await ensureLibraryReady(root);
+  const removed = new Set<string>();
+  try {
+    for (const id of ids) {
+      if (!isPlainCardId(id)) throw new Error('Некорректный идентификатор карточки');
+      // A restore may have completed while earlier folders were being removed.
+      if (!openLibraryDb(root).prepare('SELECT 1 FROM cards WHERE id = ? AND is_deleted = 1').get(id)) continue;
+      await deleteCardFolder(root, id);
+      openLibraryDb(root).prepare('DELETE FROM cards WHERE id = ? AND is_deleted = 1').run(id);
+      removed.add(id);
+    }
+  } finally {
+    // Trashed cards were already excluded from all tag counts when moved.
+    invalidateGalleryFilterStatsCache();
+    await removeCardsFromMoodboard(root, removed);
   }
-  return ids.length;
+  return removed.size;
 }
 
 export function listExpiredTrashCardIds(libraryRoot: string, cutoffIso: string): string[] {
@@ -1498,16 +1677,15 @@ async function applyCardTagIds(
   libraryPath: string,
   db: Database.Database,
   cardId: string,
-  tagIds: readonly string[]
+  tagIds: readonly string[],
+  existing?: CardJsonV1 | null
 ): Promise<void> {
-  const cardJson = await readCardJson(libraryPath, cardId);
+  const cardJson = existing === undefined ? await readCardJson(libraryPath, cardId) : existing;
   if (cardJson) {
     cardJson.tagIds = [...tagIds];
     await writeCardJson(libraryPath, cardJson);
   }
-  db.prepare('DELETE FROM card_tags WHERE card_id = ?').run(cardId);
-  const ins = db.prepare('INSERT OR IGNORE INTO card_tags (card_id, tag_id) VALUES (?, ?)');
-  for (const tagId of tagIds) ins.run(cardId, tagId);
+  db.transaction(() => syncCardRelations(db, cardId, [...new Set(tagIds)]))();
 }
 
 /**
@@ -1546,7 +1724,7 @@ async function rewriteCardsWithTags(
               }>
             ).map((r) => String(r.tag_id));
         snapshot.push({ libraryPath: lib.path, cardId, tagIds: previous });
-        await applyCardTagIds(lib.path, db, cardId, nextTagIds(previous));
+        await applyCardTagIds(lib.path, db, cardId, nextTagIds(previous), cardJson);
       }
     } finally {
       try {
@@ -1632,7 +1810,8 @@ export async function mergeTagsInStorage(params: {
     tooltipImage: params.targetMetadata.tooltipImage
   });
   for (const tag of removedTags) deleteCatalogTag(tag.id);
-  recomputeTagUsage();
+  recomputeTagUsage(undefined, [params.targetTagId]);
+  invalidateGalleryFilterStatsCache();
 
   return { targetTagId: params.targetTagId, previousTarget, removedTags, cards };
 }
@@ -1645,7 +1824,8 @@ export async function undoMergeTagsInStorage(undo: MergeTagsUndo): Promise<void>
   for (const tag of undo.removedTags) upsertCatalogTag(tag);
   await restoreCardsSnapshot(undo.cards);
 
-  recomputeTagUsage();
+  recomputeTagUsage(undefined, [undo.targetTagId, ...undo.removedTags.map((tag) => tag.id)]);
+  invalidateGalleryFilterStatsCache();
 }
 
 /** Удаляет метки из каталога и снимает их со всех карточек во всех библиотеках. */
@@ -1662,7 +1842,12 @@ export async function deleteTagsInStorage(tagIds: readonly string[]): Promise<De
   const cards = await rewriteCardsWithTags(removed, (previous) => removeTagIds(previous, removed));
 
   for (const tag of removedTags) deleteCatalogTag(tag.id);
-  recomputeTagUsage();
+  const remaining = new Set<string>();
+  for (const card of cards) {
+    for (const id of card.tagIds) if (!removed.has(id)) remaining.add(id);
+  }
+  recomputeTagUsage(undefined, [...remaining]);
+  invalidateGalleryFilterStatsCache();
 
   return { removedTags, cards };
 }
@@ -1674,7 +1859,8 @@ export async function undoDeleteTagsInStorage(undo: DeleteTagsUndo): Promise<voi
   for (const tag of undo.removedTags) upsertCatalogTag(tag);
   await restoreCardsSnapshot(undo.cards);
 
-  recomputeTagUsage();
+  recomputeTagUsage(undefined, undo.removedTags.map((tag) => tag.id));
+  invalidateGalleryFilterStatsCache();
 }
 
 export async function stripTagsOfCategoryFromLibraries(
@@ -1771,6 +1957,7 @@ export function upsertCollection(libraryRoot: string, col: CollectionRow): void 
        description=excluded.description,
        parent_id=excluded.parent_id`
   ).run(col.id, col.name, col.createdAt, col.sortIndex, col.description ?? null, parentId);
+  invalidateGalleryFilterStatsCache();
 }
 
 async function rewriteCardCollectionIds(
@@ -1818,6 +2005,7 @@ export async function deleteCollectionFromDb(libraryRoot: string, id: string): P
   const placeholders = removeIds.map(() => '?').join(',');
   db.prepare(`DELETE FROM card_collections WHERE collection_id IN (${placeholders})`).run(...removeIds);
   db.prepare(`DELETE FROM collections WHERE id IN (${placeholders})`).run(...removeIds);
+  invalidateGalleryFilterStatsCache();
 }
 
 export async function mergeCollectionInto(
@@ -1918,21 +2106,24 @@ export async function moveCollectionToParent(
 
 export function getCollectionCardCounts(libraryRoot: string): Record<string, number> {
   const db = openLibraryDb(libraryRoot);
-  const rows = db
-    .prepare(
-      `SELECT c.id AS collection_id,
-              COUNT(DISTINCT CASE WHEN COALESCE(card.is_deleted, 0) = 0 THEN cc.card_id END) AS n
-       FROM collections c
-       LEFT JOIN collections child ON child.parent_id = c.id
-       LEFT JOIN card_collections cc
-         ON cc.collection_id = c.id OR cc.collection_id = child.id
-       LEFT JOIN cards card ON card.id = cc.card_id
-       GROUP BY c.id`
-    )
-    .all() as Array<{ collection_id: string; n: number }>;
-  const m: Record<string, number> = {};
-  for (const r of rows) m[r.collection_id] = Number(r.n) || 0;
-  return m;
+  return collectionCounts(db, 'COALESCE(c.is_deleted, 0) = 0', []);
+}
+
+// A card assigned both directly and through a section belongs to the parent once.
+const COLLECTION_MEMBERSHIP = `WITH membership AS (
+  SELECT collection_id, card_id FROM card_collections
+  UNION
+  SELECT child.parent_id, cc.card_id FROM card_collections cc
+  JOIN collections child ON child.id = cc.collection_id WHERE child.parent_id IS NOT NULL
+)`;
+
+function collectionCounts(db: Database.Database, matchSql: string, binds: unknown[]): Record<string, number> {
+  const rows = db.prepare(`${COLLECTION_MEMBERSHIP}
+    SELECT root.id, COUNT(c.id) AS n FROM collections root
+    LEFT JOIN membership m ON m.collection_id = root.id
+    LEFT JOIN cards c ON c.id = m.card_id AND (${matchSql})
+    GROUP BY root.id`).all(...binds) as Array<{ id: string; n: number }>;
+  return Object.fromEntries(rows.map(({ id, n }) => [id, n]));
 }
 
 /** До N последних карточек на коллекцию — без загрузки всей библиотеки в renderer. */
@@ -2000,39 +2191,29 @@ export function getCollectionCountsAndPreviewsFiltered(
   const db = openLibraryDb(libraryRoot);
   const filters = migrateGalleryAdvancedFiltersShape(advancedFilters);
   const { matchSql, binds } = collectionFilterParts(db, filters);
-  const countRows = db
-    .prepare(
-      `SELECT root.id AS collection_id,
-              COUNT(DISTINCT CASE WHEN ${matchSql} THEN c.id END) AS n
-       FROM collections root
-       LEFT JOIN collections child ON child.parent_id = root.id
-       LEFT JOIN card_collections cc
-         ON cc.collection_id = root.id OR cc.collection_id = child.id
-       LEFT JOIN cards c ON c.id = cc.card_id
-       GROUP BY root.id`
-    )
-    .all(...binds) as Array<{ collection_id: string; n: number }>;
-  const counts: Record<string, number> = {};
-  for (const r of countRows) counts[r.collection_id] = Number(r.n) || 0;
-
-  const collections = db.prepare('SELECT id FROM collections').all() as Array<{ id: string }>;
   const limit = Math.max(0, Math.min(previewLimit, 20));
+  const counts: Record<string, number> = {};
   const previews: Record<string, CardIndexRow[]> = {};
-  for (const col of collections) {
-    previews[col.id] = [];
+  const collections = db.prepare('SELECT id FROM collections').all() as Array<{ id: string }>;
+  for (const { id } of collections) {
+    counts[id] = 0;
+    previews[id] = [];
   }
-  if (limit > 0) {
-    for (const col of collections) {
-      if ((counts[col.id] ?? 0) === 0) continue;
-      previews[col.id] = listCardsOnDb(db, {
-        offset: 0,
-        limit,
-        libraryScope: 'all',
-        collectionId: col.id,
-        advancedFilters: filters,
-        sort: DEFAULT_GALLERY_SORT
-      });
-    }
+  if (!limit) return { counts: collectionCounts(db, matchSql, binds), previews };
+  const rows = db.prepare(`${COLLECTION_MEMBERSHIP}, ranked AS (
+      SELECT m.collection_id, c.id AS card_id,
+        COUNT(*) OVER (PARTITION BY m.collection_id) AS n,
+        ROW_NUMBER() OVER (PARTITION BY m.collection_id ORDER BY c.added_at DESC, c.id) AS position
+      FROM membership m JOIN cards c ON c.id = m.card_id
+      WHERE ${matchSql}
+    )
+    SELECT * FROM ranked WHERE position <= ? ORDER BY collection_id, position
+  `).all(...binds, limit) as Array<{ collection_id: string; card_id: string; n: number }>;
+  const cards = getActiveCardsByIds(libraryRoot, new Set(rows.map((row) => row.card_id)));
+  for (const row of rows) {
+    counts[row.collection_id] = row.n;
+    const card = cards.get(row.card_id);
+    if (card) previews[row.collection_id]?.push(card);
   }
   return { counts, previews };
 }
@@ -2362,7 +2543,6 @@ export async function mergeDuplicateCards(
       primaryId
     );
     syncCardRelations(db, primaryId, primaryJson.tagIds, primaryJson.collectionIds);
-    recomputeTagUsage(db);
     const minId = primaryId < secondaryId ? primaryId : secondaryId;
     const maxId = primaryId < secondaryId ? secondaryId : primaryId;
     db.prepare('INSERT OR IGNORE INTO skipped_duplicate_pairs (min_id, max_id) VALUES (?, ?)').run(
@@ -2372,7 +2552,13 @@ export async function mergeDuplicateCards(
   });
   applyPrimaryDb();
 
-  await softDeleteCardFromStorage(root, secondaryId);
+  // Only tags from the secondary card can change usage during a merge.
+  try {
+    await softDeleteCardFromStorage(root, secondaryId);
+  } catch (error) {
+    recomputeTagUsage(db, secondaryJson.tagIds);
+    throw error;
+  }
 }
 
 function skippedPairRowsFromDb(db: Database.Database): [string, string][] {
@@ -2392,6 +2578,21 @@ export function listSkippedDuplicatePairs(libraryRoot: string): [string, string]
 
 export function listSkippedDuplicatePairsReadonly(libraryRoot: string): [string, string][] {
   return withLibraryDbReadonly(libraryRoot, skippedPairRowsFromDb) ?? [];
+}
+
+export function getActiveCardsByIds(root: string, ids: Set<string>): Map<string, CardIndexRow> {
+  const cards = new Map<string, CardIndexRow>();
+  const all = [...ids];
+  withLibraryDbReadonly(root, (db) => {
+    for (let i = 0; i < all.length; i += 500) {
+      const chunk = all.slice(i, i + 500);
+      const rows = db.prepare(
+        `SELECT * FROM cards WHERE COALESCE(is_deleted, 0) = 0 AND id IN (${chunk.map(() => '?').join(',')})`
+      ).all(...chunk) as Record<string, unknown>[];
+      for (const card of indexCardRowsWithRelations(db, rows)) cards.set(card.id, card);
+    }
+  });
+  return cards;
 }
 
 export function getCardByIdIsolated(libraryRoot: string, cardId: string): CardIndexRow | null {

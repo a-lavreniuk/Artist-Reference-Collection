@@ -12,9 +12,10 @@ import {
   scopedPairKey
 } from './duplicateMatch';
 import {
-  collectDuplicatePairsFromIndex,
+  createDuplicateMatcher,
   FALLBACK_SCAN_LIBRARY_ID,
-  similarityForPair,
+  prepareFingerprint,
+  visualScore,
   type DuplicatePairDto,
   type DuplicateScanIndexItem,
   type DuplicateScanLibrary
@@ -24,17 +25,12 @@ import { isVideoExt } from './ffmpeg';
 import { readLibraryRootSync } from './libraryRootConfig';
 import { openLibraryDb, withLibraryDbReadonly } from './storage/db';
 import {
-  getCardsWithPhash,
   getSystemData,
   listSkippedDuplicatePairs
 } from './storage/libraryStorage';
 import { computeImagePhash } from './storage/thumbnails';
 import type { ImageDupFingerprint } from './storage/types';
-import {
-  captureNavigationEpoch,
-  isNavigationEpochStale,
-  waitForNavigationIpc
-} from './ipcNavigationPriority';
+import { waitForNavigationIpc } from './ipcNavigationPriority';
 
 export type {
   DuplicatePairDto,
@@ -71,14 +67,19 @@ let sessionSkippedPairs = new Set<string>();
 let cachedScanPairs: DuplicatePairDto[] = [];
 let duplicatesNotifiedThisSession = false;
 let scanInFlight = false;
-let scanCancelRequested = false;
+let currentScan: AbortController | undefined;
+let alertResult: { root: string; result: DuplicateScanResult } | undefined;
+
+export function getAlertScanResult(root: string): DuplicateScanResult | undefined {
+  return alertResult?.root === root ? alertResult.result : undefined;
+}
 
 export function resetDuplicateScanSession(): void {
   sessionSkippedPairs = new Set();
 }
 
 export function requestScanCancel(): void {
-  scanCancelRequested = true;
+  currentScan?.abort();
 }
 
 export function addSessionSkippedPair(
@@ -97,10 +98,10 @@ export function getCachedDuplicatePairs(): DuplicatePairDto[] {
   return [...cachedScanPairs];
 }
 
-export async function sha256File(absPath: string): Promise<string | null> {
+export async function sha256File(absPath: string, signal?: AbortSignal): Promise<string | null> {
   return new Promise((resolve) => {
     const hash = createHash('sha256');
-    const stream = createReadStream(absPath);
+    const stream = createReadStream(absPath, { signal });
     stream.on('data', (chunk) => hash.update(chunk));
     stream.on('end', () => resolve(hash.digest('hex')));
     stream.on('error', () => resolve(null));
@@ -115,102 +116,45 @@ function isVideoMediaPath(absPath: string): boolean {
   return isVideoExt(path.extname(absPath));
 }
 
-async function buildLibraryVideoIndex(
-  libraryRoot: string
-): Promise<Array<{ id: string; originalAbs: string }>> {
-  const db = openLibraryDb(libraryRoot);
-  const rows = db
-    .prepare(
-      `SELECT id, original_rel AS originalRel
-       FROM cards WHERE type = 'video' AND COALESCE(is_deleted, 0) = 0`
-    )
-    .all() as Array<{ id: string; originalRel: string }>;
-
-  return rows.map((row) => ({
-    id: row.id,
-    originalAbs: path.join(libraryRoot, row.originalRel.replace(/\//g, path.sep))
-  }));
+async function findExactFile(libraryRoot: string, absolutePath: string, type: 'video' | 'image') {
+  const size = await stat(absolutePath).then((info) => info.size, () => null);
+  if (size === null) return null;
+  const rows = openLibraryDb(libraryRoot).prepare(
+    `SELECT id, original_rel AS originalRel FROM cards
+     WHERE type = ? AND COALESCE(is_deleted, 0) = 0
+       AND (file_size = ? OR file_size IS NULL OR file_size <= 0)`
+  ).all(type, size) as Array<{ id: string; originalRel: string }>;
+  if (!rows.length) return null;
+  const incomingSha = await sha256File(absolutePath);
+  if (!incomingSha) return null;
+  for (const row of rows) {
+    if (await sha256File(path.join(libraryRoot, row.originalRel)) === incomingSha) return row.id;
+  }
+  return null;
 }
 
-/**
- * Точный дубль видео/GIF по SHA-256 оригинала среди карточек type=video.
- * Визуальную «похожесть» для видео не считаем — только идентичный файл.
- */
 export async function findExactDuplicateVideoCard(
   libraryRoot: string,
   absolutePath: string
 ): Promise<string | null> {
   if (!isVideoMediaPath(absolutePath)) return null;
-  const incomingSha = await sha256File(absolutePath);
-  if (!incomingSha) return null;
-
-  const index = await buildLibraryVideoIndex(libraryRoot);
-  for (const card of index) {
-    const cardSha = await sha256File(card.originalAbs);
-    if (cardSha && cardSha === incomingSha) return card.id;
-  }
-  return null;
+  return findExactFile(libraryRoot, absolutePath, 'video');
 }
 
-async function buildLibraryImageIndex(libraryRoot: string): Promise<
-  Array<{
-    id: string;
-    originalAbs: string;
-    phash: ImageDupFingerprint | null;
-    sha256: string | null;
-    width?: number;
-    height?: number;
-    fileSize?: number;
-  }>
-> {
-  const db = openLibraryDb(libraryRoot);
-  const rows = db
-    .prepare(
-      `SELECT id, original_rel AS originalRel, width, height, file_size AS fileSize, phash_json AS phashJson
-       FROM cards WHERE type = 'image' AND COALESCE(is_deleted, 0) = 0`
-    )
-    .all() as Array<{
-    id: string;
-    originalRel: string;
-    width: number | null;
-    height: number | null;
-    fileSize: number | null;
-    phashJson: string | null;
-  }>;
-
-  const phashFromDb = new Map(getCardsWithPhash(libraryRoot).map((x) => [x.id, x.phash]));
-  const out: Array<{
-    id: string;
-    originalAbs: string;
-    phash: ImageDupFingerprint | null;
-    sha256: string | null;
-    width?: number;
-    height?: number;
-    fileSize?: number;
-  }> = [];
-
-  for (const row of rows) {
-    const rel = row.originalRel.replace(/\//g, path.sep);
-    const originalAbs = path.join(libraryRoot, rel);
-    let phash: ImageDupFingerprint | null = phashFromDb.get(row.id) ?? null;
-    if (!phash && row.phashJson) {
-      try {
-        phash = JSON.parse(row.phashJson) as ImageDupFingerprint;
-      } catch {
-        phash = null;
-      }
-    }
-    out.push({
+function buildLibraryImageIndex(libraryRoot: string) {
+  const rows = openLibraryDb(libraryRoot).prepare(
+    `SELECT id, original_rel AS originalRel, file_size AS fileSize, phash_json AS phashJson
+     FROM cards WHERE type = 'image' AND COALESCE(is_deleted, 0) = 0`
+  ).all() as Array<{ id: string; originalRel: string; fileSize: number | null; phashJson: string | null }>;
+  return rows.map((row) => {
+    const phash = parsePhashJson(row.phashJson);
+    return {
       id: row.id,
-      originalAbs,
-      phash,
-      sha256: null,
-      width: row.width ?? undefined,
-      height: row.height ?? undefined,
-      fileSize: row.fileSize ?? undefined
-    });
-  }
-  return out;
+      originalAbs: path.join(libraryRoot, row.originalRel),
+      fileSize: row.fileSize,
+      phash: phash ? prepareFingerprint(phash) : null
+    };
+  });
 }
 
 function isIndexPairSkipped(
@@ -239,60 +183,40 @@ function parsePhashJson(raw: string | null): ImageDupFingerprint | null {
   }
 }
 
-function buildScanIndexForLibrary(lib: DuplicateScanLibrary): DuplicateScanIndexItem[] {
-  const rows = withLibraryDbReadonly(lib.path, (db) => {
-    const images = db
-      .prepare(
-        `SELECT id, original_rel AS originalRel, width, height, file_size AS fileSize, phash_json AS phashJson
-         FROM cards WHERE type = 'image' AND COALESCE(is_deleted, 0) = 0`
-      )
-      .all() as Array<{
+async function appendScanIndex(
+  lib: DuplicateScanLibrary,
+  index: DuplicateScanIndexItem[],
+  signal: AbortSignal
+): Promise<void> {
+  let cursor = 0;
+  while (!signal.aborted) {
+    const rows = withLibraryDbReadonly(lib.path, (db) => db.prepare(
+      `SELECT rowid AS cursor, id, type, original_rel AS originalRel,
+              file_size AS fileSize, phash_json AS phashJson
+       FROM cards WHERE rowid > ? AND type IN ('image','video') AND COALESCE(is_deleted, 0) = 0
+       ORDER BY rowid LIMIT 500`
+    ).all(cursor) as Array<{
+      cursor: number;
       id: string;
+      type: 'image' | 'video';
       originalRel: string;
-      width: number | null;
-      height: number | null;
       fileSize: number | null;
       phashJson: string | null;
-    }>;
-    const videos = db
-      .prepare(
-        `SELECT id, original_rel AS originalRel, file_size AS fileSize
-         FROM cards WHERE type = 'video' AND COALESCE(is_deleted, 0) = 0`
-      )
-      .all() as Array<{ id: string; originalRel: string; fileSize: number | null }>;
-    return { images, videos };
-  });
-  if (!rows) return [];
-
-  const out: DuplicateScanIndexItem[] = [];
-  for (const row of rows.images) {
-    const originalAbs = path.join(lib.path, row.originalRel.replace(/\//g, path.sep));
-    out.push({
-      libraryId: lib.id,
-      libraryName: lib.name,
-      libraryRoot: lib.path,
-      id: row.id,
-      type: 'image',
-      originalAbs,
-      phash: parsePhashJson(row.phashJson),
-      sha256: null,
-      fileSize: row.fileSize ?? undefined
-    });
+    }>);
+    if (!rows?.length) break;
+    for (const row of rows) {
+      cursor = row.cursor;
+      index.push({
+        libraryId: lib.id, libraryName: lib.name, libraryRoot: lib.path,
+        id: row.id, type: row.type,
+        originalAbs: path.join(lib.path, row.originalRel.replace(/\//g, path.sep)),
+        phash: row.type === 'image' ? parsePhashJson(row.phashJson) : null,
+        sha256: null, fileSize: row.fileSize ?? undefined
+      });
+    }
+    if (rows.length < 500) break;
+    await new Promise<void>((resolve) => setImmediate(resolve));
   }
-  for (const row of rows.videos) {
-    out.push({
-      libraryId: lib.id,
-      libraryName: lib.name,
-      libraryRoot: lib.path,
-      id: row.id,
-      type: 'video',
-      originalAbs: path.join(lib.path, row.originalRel.replace(/\//g, path.sep)),
-      phash: null,
-      sha256: null,
-      fileSize: row.fileSize ?? undefined
-    });
-  }
-  return out;
 }
 
 function normalizeScanLibraries(input: string | DuplicateScanLibrary[]): DuplicateScanLibrary[] {
@@ -309,7 +233,7 @@ export async function checkImportDuplicates(
   const imagePaths = absolutePaths.filter(isImagePath);
   if (imagePaths.length === 0) return [];
 
-  const index = await buildLibraryImageIndex(libraryRoot);
+  const index = buildLibraryImageIndex(libraryRoot);
   if (index.length === 0) return [];
 
   const shaByCardId = new Map<string, string>();
@@ -324,7 +248,7 @@ export async function checkImportDuplicates(
     }
     if (!st.isFile()) continue;
 
-    const incomingSha = await sha256File(incomingPath);
+    let incomingSha: string | null | undefined;
     let incomingPhash: ImageDupFingerprint | null = null;
     try {
       incomingPhash = await computeImagePhash(incomingPath);
@@ -332,21 +256,28 @@ export async function checkImportDuplicates(
       incomingPhash = null;
     }
 
+    const incoming = incomingPhash ? prepareFingerprint(incomingPhash) : null;
     let best: ImportDuplicateMatchDto | null = null;
 
+    let lastYield = performance.now();
     for (const card of index) {
-      let cardSha = shaByCardId.get(card.id);
-      if (cardSha === undefined) {
-        cardSha = (await sha256File(card.originalAbs)) ?? '';
-        shaByCardId.set(card.id, cardSha);
+      if (performance.now() - lastYield > 8) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        lastYield = performance.now();
+      }
+      let cardSha = '';
+      if (!card.fileSize || card.fileSize < 0 || card.fileSize === st.size) {
+        if (incomingSha === undefined) incomingSha = await sha256File(incomingPath);
+        if (incomingSha) {
+          cardSha = shaByCardId.get(card.id) ?? (await sha256File(card.originalAbs)) ?? '';
+          shaByCardId.set(card.id, cardSha);
+        }
       }
 
-      const { similarity, exactSha256 } = similarityForPair(
-        incomingSha,
-        cardSha || null,
-        incomingPhash,
-        card.phash
-      );
+      const exactSha256 = !!incomingSha && incomingSha === cardSha;
+      const similarity = exactSha256 ? 100 : incoming && card.phash
+        ? visualScore(incoming, card.phash, IMPORT_DUPLICATE_THRESHOLD_PCT)
+        : 0;
 
       if (!meetsImportThreshold(similarity, exactSha256)) continue;
 
@@ -376,15 +307,7 @@ export async function isExactDuplicateIncomingFile(
     return (await findExactDuplicateVideoCard(libraryRoot, absolutePath)) != null;
   }
   if (!isImagePath(absolutePath)) return false;
-  const incomingSha = await sha256File(absolutePath);
-  if (!incomingSha) return false;
-
-  const index = await buildLibraryImageIndex(libraryRoot);
-  for (const card of index) {
-    const cardSha = await sha256File(card.originalAbs);
-    if (cardSha && cardSha === incomingSha) return true;
-  }
-  return false;
+  return (await findExactFile(libraryRoot, absolutePath, 'image')) !== null;
 }
 
 /**
@@ -399,11 +322,27 @@ export async function runDuplicateScan(
     excludeSessionSkipped?: boolean;
     onProgress?: (progress: DuplicateScanProgress) => void;
     yieldToNavigation?: boolean;
+    background?: boolean;
     intraSkippedByLibrary?: Map<string, Set<string>>;
     crossSkipped?: Set<string>;
   }
 ): Promise<DuplicateScanResult> {
-  scanCancelRequested = false;
+  currentScan?.abort();
+  const controller = new AbortController();
+  currentScan = controller;
+  try {
+    return await scanLibraries(libraryRootOrLibraries, thresholdPct, options, controller.signal);
+  } finally {
+    if (currentScan === controller) currentScan = undefined;
+  }
+}
+
+async function scanLibraries(
+  libraryRootOrLibraries: string | DuplicateScanLibrary[],
+  thresholdPct: number,
+  options: Parameters<typeof runDuplicateScan>[2],
+  signal: AbortSignal
+): Promise<DuplicateScanResult> {
   const libraries = normalizeScanLibraries(libraryRootOrLibraries);
   const intraSkippedByLibrary = options?.intraSkippedByLibrary ?? new Map<string, Set<string>>();
   if (!options?.intraSkippedByLibrary && libraries.length === 1) {
@@ -419,43 +358,57 @@ export async function runDuplicateScan(
 
   const index: DuplicateScanIndexItem[] = [];
   for (const lib of libraries) {
-    index.push(...buildScanIndexForLibrary(lib));
+    await appendScanIndex(lib, index, signal);
   }
   const totalCards = index.length;
-  const sizeByKey = new Map<string, number>(
-    index.map((c) => [`${c.libraryId}:${c.id}`, c.fileSize ?? 0])
+  const sizeByKey = new Map<string, number>();
+  // Distinct sizes cannot be byte-identical. Unknown sizes require
+  // checking all originals so that a known/unknown pair is still found.
+  const sizes = new Set<number>();
+  const repeated = new Set<number>();
+  let unknownSize = false;
+  for (const item of index) {
+    if (signal.aborted) break;
+    if (!item.fileSize) {
+      item.fileSize = await stat(item.originalAbs).then((info) => info.size, () => undefined);
+    }
+    sizeByKey.set(`${item.libraryId}:${item.id}`, item.fileSize ?? 0);
+    if (item.fileSize === undefined) unknownSize = true;
+    else if (sizes.has(item.fileSize)) repeated.add(item.fileSize);
+    else sizes.add(item.fileSize);
+  }
+  const matcher = createDuplicateMatcher(thresholdPct, (a, b) =>
+    isIndexPairSkipped(a, b, intraSkippedByLibrary, crossSkipped, session)
   );
-  const navSnap = captureNavigationEpoch();
-
   let scannedCards = 0;
-  let cancelled = false;
-  options?.onProgress?.({ scannedCards: 0, totalCards, duplicatesFound: 0 });
-
-  for (let i = 0; i < index.length; i++) {
-    if (scanCancelRequested) {
-      cancelled = true;
-      break;
+  let lastYield = performance.now();
+  let lastProgress = lastYield;
+  let reportedMatch = false;
+  options?.onProgress?.({ scannedCards, totalCards, duplicatesFound: 0 });
+  for (const item of index) {
+    if (signal.aborted) break;
+    if (unknownSize || repeated.has(item.fileSize!)) {
+      item.sha256 = await sha256File(item.originalAbs, signal);
+      if (signal.aborted) break;
     }
-    if (yieldToNavigation) {
-      if (isNavigationEpochStale(navSnap)) break;
-      await waitForNavigationIpc();
+    matcher.add(item);
+    scannedCards++;
+    const now = performance.now();
+    if (now - lastProgress >= 80 || scannedCards === totalCards || (!reportedMatch && matcher.count)) {
+      reportedMatch = matcher.count > 0;
+      options?.onProgress?.({ scannedCards, totalCards, duplicatesFound: matcher.count });
+      lastProgress = now;
     }
-    const item = index[i]!;
-    item.sha256 = await sha256File(item.originalAbs);
-    scannedCards = i + 1;
-    options?.onProgress?.({ scannedCards, totalCards, duplicatesFound: 0 });
+    if (now - lastYield >= 8) {
+      if (options?.background) await new Promise((resolve) => setTimeout(resolve, 12));
+      else await new Promise<void>((resolve) => setImmediate(resolve));
+      if (yieldToNavigation) await waitForNavigationIpc();
+      lastYield = performance.now();
+    }
   }
-
-  const pairs = cancelled
-    ? []
-    : collectDuplicatePairsFromIndex(index, thresholdPct, (a, b) =>
-        isIndexPairSkipped(a, b, intraSkippedByLibrary, crossSkipped, session)
-      );
-
-  if (!cancelled) {
-    options?.onProgress?.({ scannedCards: totalCards, totalCards, duplicatesFound: pairs.length });
-    cachedScanPairs = pairs;
-  }
+  const cancelled = signal.aborted;
+  const pairs = cancelled ? [] : matcher.finish();
+  if (!cancelled) cachedScanPairs = pairs;
 
   let spaceSavedBytes = 0;
   for (const pair of pairs) {
@@ -522,7 +475,7 @@ export async function probeIncomingFileMetadata(absolutePath: string): Promise<{
 }
 
 export async function scanForDuplicateFilesAfterImport(): Promise<boolean> {
-  if (duplicatesNotifiedThisSession || scanInFlight) return false;
+  if (duplicatesNotifiedThisSession || scanInFlight || currentScan) return false;
 
   const prefs = readAppPreferencesSync();
   if (!prefs.notifyDuplicatesFound) return false;
@@ -532,12 +485,11 @@ export async function scanForDuplicateFilesAfterImport(): Promise<boolean> {
 
   scanInFlight = true;
   try {
-    const pairs = await scanDuplicatePairs(libraryRoot, BACKGROUND_DUPLICATE_THRESHOLD_PCT);
-    const hasDuplicates = pairs.length > 0;
-    if (hasDuplicates) {
-      duplicatesNotifiedThisSession = true;
-    }
-    return hasDuplicates;
+    const result = await runDuplicateScan(libraryRoot, BACKGROUND_DUPLICATE_THRESHOLD_PCT, { background: true });
+    if (result.cancelled || !result.pairs.length || libraryRoot !== readLibraryRootSync()) return false;
+    alertResult = { root: libraryRoot, result };
+    duplicatesNotifiedThisSession = true;
+    return true;
   } catch {
     return false;
   } finally {

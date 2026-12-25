@@ -85,6 +85,14 @@ export function useDuplicatePairDetails(
   const collectionsB = catalog?.collectionsB;
 
   useEffect(() => {
+    // A scan already includes the catalog and both libraries' collections.
+    if (pairCatalogCategories && pairCatalogTags && collectionsA && collectionsB) {
+      setCategories(mergeCategoriesById(pairCatalogCategories));
+      setTagsByCategory(tagsByCategoryMap(pairCatalogTags));
+      setCollectionsById(mergeCollectionsById(collectionsA, collectionsB));
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     void (async () => {
       setLoading(true);

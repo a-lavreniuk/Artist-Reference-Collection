@@ -24,6 +24,7 @@ import {
   restoreCardFromStorage,
   getCardByIdIsolated,
   softDeleteCardFromStorage,
+  softDeleteCardsFromStorage,
   deleteCategoryFromDb,
   deleteCollectionFromDb,
   duplicateCollection,
@@ -64,6 +65,7 @@ import {
   saveSystemData,
   setMigrationProgressCallback,
   updateCardInStorage,
+  changeCardMembership,
   wipeCustomFieldFromLibrary,
   getLibraryDetailTemplateFromDb,
   saveLibraryDetailTemplate,
@@ -85,6 +87,7 @@ import {
 } from './storage/libraryStorage';
 import {
   buildGalleryFilterStatsCacheKey,
+  filterStatsRevision,
   getCachedGalleryFilterStats,
   setCachedGalleryFilterStats
 } from './storage/galleryFilterStatsCache';
@@ -640,6 +643,22 @@ export function registerStorageIpc(
     return getCardDisplayPaletteRows(root, row);
   });
 
+  ipcMain.handle('arc:storage-change-card-membership', async (_e, payload: unknown) => {
+    assertNotMaintenance();
+    const root = await readLibraryRoot();
+    if (!root) throw new Error('Библиотека не выбрана');
+    if (!payload || typeof payload !== 'object') throw new Error('Неверные данные');
+    const { cardIds, kind, id, selected } = payload as Record<string, unknown>;
+    if (!Array.isArray(cardIds) || !cardIds.every(isPlainCardId) || typeof selected !== 'boolean') {
+      throw new Error('Неверные данные');
+    }
+    if (kind === 'moodboard') return changeCardMembership(root, { kind, cardIds, selected });
+    if ((kind !== 'tag' && kind !== 'collection') || typeof id !== 'string' || !id.trim()) {
+      throw new Error('Неверные данные');
+    }
+    return changeCardMembership(root, { kind, cardIds, id, selected });
+  });
+
   ipcMain.handle('arc:storage-update-card', async (_e, payload: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
@@ -716,6 +735,26 @@ export function registerStorageIpc(
     if (!root) throw new Error('Библиотека не выбрана');
     if (!Array.isArray(cards)) throw new Error('Неверные данные');
     await insertCardMetadata(root, cards as Parameters<typeof insertCardMetadata>[1]);
+  });
+
+  ipcMain.handle('arc:storage-soft-delete-cards', async (_e, payload: unknown) => {
+    assertNotMaintenance();
+    const root = await readLibraryRoot();
+    if (!root || !Array.isArray(payload)) throw new Error('Не удалось определить библиотеку');
+    const libraries = containerLibraries(root);
+    const groups = new Map<string, string[]>();
+    for (const entry of payload) {
+      const { cardId, libraryId } = parseCardScopedPayload(entry);
+      const target = libraryId ? resolveLibrarySource(libraries, libraryId)?.path : root;
+      if (!target || !cardId) throw new Error('Карточка или библиотека не найдена');
+      const ids = groups.get(target) ?? [];
+      ids.push(cardId);
+      groups.set(target, ids);
+    }
+    const { withPreservedActiveDb } = await import('./storage/db');
+    await withPreservedActiveDb(async () => {
+      for (const [target, ids] of groups) await softDeleteCardsFromStorage(target, ids);
+    });
   });
 
   ipcMain.handle('arc:storage-soft-delete-card', async (_e, payload: unknown) => {
@@ -843,9 +882,10 @@ export function registerStorageIpc(
 
     await ensureLibraryReady(root);
     const navSnap = captureNavigationEpoch();
+    const revision = filterStatsRevision();
     try {
       const stats = await getGalleryFilterStatsAsync(root, opts, () => isNavigationEpochStale(navSnap));
-      setCachedGalleryFilterStats(root, cacheKey, stats);
+      setCachedGalleryFilterStats(root, cacheKey, stats, revision);
       return stats;
     } catch (err) {
       if (err instanceof FilterStatsAborted) {

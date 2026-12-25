@@ -5,7 +5,7 @@ import { descendantOrSelfIds, normalizeCardCollectionIds } from '@arc-main-share
 import { getDeleteCardsUseTrash } from '../../import/importDefaults';
 import * as storage from '../storageClient';
 import { listAllCardsPaginated } from './listAllCardsPaginated';
-import { resolveBackend, STORAGE_KEYS, tryAppendLibraryHistory } from './backend';
+import { invalidateTagsCache, resolveBackend, STORAGE_KEYS, tryAppendLibraryHistory } from './backend';
 import { historyCardAction, historyQuotedEntity } from '../historySegments';
 import {
   cardHasAllTagIds,
@@ -391,8 +391,9 @@ export async function updateCardPayload(
   const b = await resolveBackend();
   if (b === 'file') {
     await storage.storageUpdateCard(cardId, patch);
-    notifyCardsChanged();
-    notifyTagsChanged();
+    if (patch.tagIds) invalidateTagsCache();
+    notifyCardsChanged({ cardIds: [cardId], collectionsChanged: !!patch.collectionIds });
+    if (patch.tagIds) notifyTagsChanged();
     return;
   }
   const localCards = safeReadArray<unknown>(STORAGE_KEYS.cards)
@@ -441,8 +442,8 @@ export async function updateCardPayload(
     });
     safeWriteArray(STORAGE_KEYS.cards, next);
   }
-  notifyCardsChanged();
-  notifyTagsChanged();
+  notifyCardsChanged({ cardIds: [cardId], collectionsChanged: !!patch.collectionIds });
+  if (patch.tagIds) notifyTagsChanged();
 }
 
 export async function wipeCustomFieldValues(fieldId: string): Promise<void> {
@@ -451,6 +452,22 @@ export async function wipeCustomFieldValues(fieldId: string): Promise<void> {
     await storage.storageWipeCustomField(fieldId);
   }
   notifyCardsChanged();
+}
+
+export async function softDeleteCards(cards: Array<{ cardId: string; libraryId?: string }>): Promise<void> {
+  if (!cards.length) return;
+  if (cards.length === 1 || !window.arc?.storageSoftDeleteCards || await resolveBackend() !== 'file') {
+    for (const card of cards) await softDeleteCard(card.cardId, card.libraryId);
+    return;
+  }
+  try {
+    await window.arc.storageSoftDeleteCards(cards);
+    void tryAppendLibraryHistory(`Перемещено в корзину карточек: ${cards.length}`);
+  } finally {
+    notifyMoodboardBoardChanged();
+    notifyCardsChanged();
+    notifyTagsChanged();
+  }
 }
 
 export async function softDeleteCard(cardId: string, libraryId?: string): Promise<void> {
@@ -508,6 +525,7 @@ export async function permanentDeleteCard(
       (await import('../destructiveConfirm').then((m) =>
         m.requestDestructiveConfirm({ kind: 'permanent-delete-card', binding })
       ));
+    if (!token) throw new Error('Не удалось получить подтверждение');
     await storage.storagePermanentDeleteCard(cardId, token, libraryId);
     notifyMoodboardBoardChanged();
   } else {
@@ -537,14 +555,14 @@ export async function emptyTrash(): Promise<number> {
   if (b !== 'file') return 0;
   const { requestDestructiveConfirm } = await import('../destructiveConfirm');
   const token = await requestDestructiveConfirm({ kind: 'empty-trash' });
-  const n = await storage.storageEmptyTrash(token);
-  if (n > 0) {
-    void tryAppendLibraryHistory(`Очищена корзина (${n})`);
+  try {
+    const n = await storage.storageEmptyTrash(token);
+    if (n > 0) void tryAppendLibraryHistory(`Очищена корзина (${n})`);
+    return n;
+  } finally {
+    notifyCardsChanged();
+    notifyMoodboardBoardChanged();
   }
-  notifyCardsChanged();
-  notifyTagsChanged();
-  notifyMoodboardBoardChanged();
-  return n;
 }
 
 /** Мягкое удаление в корзину или навсегда — по настройке «Общие». */

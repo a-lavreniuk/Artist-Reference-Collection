@@ -15,12 +15,9 @@ import {
 import { useGalleryFilters } from './GalleryFilterContext';
 import {
   clearGalleryMediaUrlCache,
-  cancelGalleryMediaPreloads,
   mergeCardsSrcMap,
-  peekCardsSrcMap,
-  preloadDecodedImages
+  resolveCardsSrcMap
 } from './galleryMediaCache';
-import { isCardSectionMediaActive } from '../layout/cardSectionMedia';
 import { clearMeasuredMasonryHeights } from '../masonry/masonryItemHeight';
 import { ARC_GRID_SIZE_CHANGED_EVENT, readGridSize } from '../../layout/gridSizePreference';
 import {
@@ -46,15 +43,6 @@ type PrefetchedPage = {
   hasMore: boolean;
   nextOffset: number;
 };
-
-function chunkSrcUrls(cards: readonly CardRecord[], srcMap: Record<string, string>): string[] {
-  const urls: string[] = [];
-  for (const card of cards) {
-    const href = srcMap[card.id];
-    if (href) urls.push(href);
-  }
-  return urls;
-}
 
 type FeedMediaTab = 'gallery' | 'collections' | 'moodboard';
 
@@ -124,12 +112,6 @@ export function useGalleryFeed(
   const mediaTabRef = useRef(mediaTab);
   mediaTabRef.current = mediaTab;
 
-  const preloadImages = useCallback((urls: readonly string[], limit: number) => {
-    const tab = mediaTabRef.current;
-    if (tab && !isCardSectionMediaActive(tab)) return;
-    void preloadDecodedImages(urls, Math.min(limit, 12), tab);
-  }, []);
-
   useEffect(() => {
     const becameActive = feedActive && !prevFeedActiveRef.current;
     prevFeedActiveRef.current = feedActive;
@@ -173,7 +155,6 @@ export function useGalleryFeed(
 
   useEffect(() => {
     if (feedActive) return;
-    cancelGalleryMediaPreloads();
     invalidatePrefetch();
     loadSeqRef.current += 1;
   }, [feedActive, invalidatePrefetch, queryKey]);
@@ -202,21 +183,6 @@ export function useGalleryFeed(
     [applySnapshot, queryKey]
   );
 
-  useLayoutEffect(() => {
-    if (!libraryReady) {
-      setFeedSettled(false);
-      return;
-    }
-    const cached = getGalleryCacheHit(queryKey);
-    if (cached) {
-      applySnapshot(cached);
-      setBooting(false);
-      setFeedSettled(true);
-      return;
-    }
-    setFeedSettled(false);
-  }, [applySnapshot, libraryReady, queryKey]);
-
   const prefetchNextPage = useCallback(async (startOffset: number, seq: number) => {
     if (!feedActiveRef.current) return;
     if (seq !== loadSeqRef.current) return;
@@ -243,8 +209,7 @@ export function useGalleryFeed(
       if (!feedActiveRef.current || seq !== loadSeqRef.current || chunk.length === 0) return;
 
       const gridSize = readGridSize();
-      const peek = peekCardsSrcMap(chunk, gridSize, mediaTabRef.current);
-      const resolved = await mergeCardsSrcMap(chunk, peek, gridSize, mediaTabRef.current);
+      const resolved = await resolveCardsSrcMap(chunk, gridSize, mediaTabRef.current);
       if (!feedActiveRef.current || seq !== loadSeqRef.current) return;
 
       const hasMoreNext = chunk.length === take;
@@ -256,11 +221,10 @@ export function useGalleryFeed(
         nextOffset: startOffset + chunk.length
       };
 
-      void preloadImages(chunkSrcUrls(chunk, resolved), take);
     } finally {
       prefetchInFlightRef.current = false;
     }
-  }, [preloadImages]);
+  }, []);
 
   const fetchPage = useCallback(
     async (start: number, append: boolean, seq: number) => {
@@ -297,7 +261,7 @@ export function useGalleryFeed(
         if (cached && sameCardOrder(cached.cards, chunk)) {
           const mergedSrc = await mergeCardsSrcMap(
             chunk,
-            { ...cached.srcMap, ...peekCardsSrcMap(chunk, gridSize, mediaTabRef.current) },
+            cached.srcMap,
             gridSize,
             mediaTabRef.current
           );
@@ -310,7 +274,6 @@ export function useGalleryFeed(
             offset: nextOffset,
             hasMore: hasMoreNext
           });
-          preloadImages(chunkSrcUrls(chunk, mergedSrc), chunk.length);
           if (hasMoreNext) {
             void prefetchNextPage(nextOffset, seq);
           } else {
@@ -320,9 +283,8 @@ export function useGalleryFeed(
         }
       }
 
-      const peek = peekCardsSrcMap(nextCards, gridSize, mediaTabRef.current);
-      const baseSrc = append ? { ...prevSrcMap, ...peek } : peek;
-      const resolved = await mergeCardsSrcMap(append ? chunk : nextCards, baseSrc, gridSize, mediaTabRef.current);
+      const page = await resolveCardsSrcMap(chunk, gridSize, mediaTabRef.current);
+      const resolved = append ? { ...prevSrcMap, ...page } : page;
       if (seq !== loadSeqRef.current) {
         return;
       }
@@ -334,16 +296,13 @@ export function useGalleryFeed(
         hasMore: hasMoreNext
       });
 
-      const decodeChunk = append ? chunk : nextCards;
-      preloadImages(chunkSrcUrls(decodeChunk, resolved), decodeChunk.length);
-
       if (hasMoreNext && feedActiveRef.current) {
         void prefetchNextPage(nextOffset, seq);
       } else {
         invalidatePrefetch();
       }
     },
-    [invalidatePrefetch, persistSnapshot, prefetchNextPage, preloadImages, queryKey]
+    [invalidatePrefetch, persistSnapshot, prefetchNextPage, queryKey]
   );
 
   const reloadFromStart = useCallback(
@@ -371,6 +330,11 @@ export function useGalleryFeed(
   }, [invalidatePrefetch, queryKey]);
 
   useLayoutEffect(() => {
+    if (!libraryReady) {
+      setFeedSettled(false);
+      setBooting(true);
+      return;
+    }
     const cached = getGalleryCacheHit(queryKey);
     if (cached) {
       applySnapshot(cached);
@@ -379,11 +343,7 @@ export function useGalleryFeed(
       return;
     }
 
-    if (!libraryReady) {
-      setBooting(true);
-      return;
-    }
-
+    setFeedSettled(false);
     if (!feedActive) {
       setBooting(true);
       return;
@@ -566,10 +526,6 @@ export function useGalleryFeed(
           offset: prefetched.nextOffset,
           hasMore: prefetched.hasMore
         });
-        preloadImages(
-          chunkSrcUrls(prefetched.cards, prefetched.srcMapPartial),
-          prefetched.cards.length
-        );
         if (prefetched.hasMore) {
           void prefetchNextPage(prefetched.nextOffset, seq);
         }
@@ -580,7 +536,7 @@ export function useGalleryFeed(
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
     }
-  }, [fetchPage, hasMore, loading, persistSnapshot, prefetchNextPage, preloadImages]);
+  }, [fetchPage, hasMore, loading, persistSnapshot, prefetchNextPage]);
 
   return {
     cards,

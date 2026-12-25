@@ -28,7 +28,16 @@ export default function NavbarTrashActions({ disabled = false }: Props) {
         <ConfirmEmptyTrashModal
           onClose={() => setConfirmOpen(false)}
           onConfirm={async () => {
-            await emptyTrash();
+            try {
+              await emptyTrash();
+            } catch (error) {
+              showAppNotification({
+                message: 'Не удалось очистить корзину полностью. Проверьте доступ к файлам и повторите попытку.',
+                variant: 'danger',
+                skipPrefCheck: true
+              });
+              throw error;
+            }
             showAppNotification({
               message: 'Корзина очищена',
               variant: 'success',

@@ -21,7 +21,7 @@ import {
   useMasonryColumnCount,
   useScrollRatioCapture
 } from './useMasonryColumnCount';
-import { useMasonryVirtualRange } from './useMasonryVirtualRange';
+import { useMasonryVirtualRange, useRenderedIndices } from './useMasonryVirtualRange';
 import { recordMeasuredMasonryHeight } from './masonryItemHeight';
 import {
   MASONRY_GAP_PX,
@@ -55,6 +55,7 @@ export type MasonryGridProps = {
   renderSkeleton?: (index: number, layout: MasonryItemLayout) => ReactNode;
 };
 
+const EMPTY_LAYOUTS = new Map<string, MasonryItemLayout>();
 const SKELETON_PREFIX = '__masonry_skeleton__';
 
 function buildSkeletonItems(count: number, columnWidth: number, gap: number): MasonryGridItem[] {
@@ -172,7 +173,7 @@ export default function MasonryGrid({
   }, [allItems, layoutKey, columnCount, containerWidth, gap, captureRatio, restoreRatio]);
 
   const layoutState = layoutStateRef.current;
-  const layouts = layoutState?.items ?? new Map<string, MasonryItemLayout>();
+  const layouts = layoutState?.items ?? EMPTY_LAYOUTS;
   const totalHeight = layoutState?.totalHeight ?? 0;
 
   // eslint-disable-next-line @typescript-eslint/no-unused-expressions
@@ -190,6 +191,7 @@ export default function MasonryGrid({
     if (focusedId) set.add(focusedId);
     return set;
   }, [virtualRange.visibleIds, focusedId]);
+  const renderedIndices = useRenderedIndices(allItems, visibleIds, virtualize, skeletonItems.length);
 
   const motionEnabled = variant === 'gallery' || variant === 'similar';
   /** Только смена сетки / запроса — не ширина контейнера при первом measure. */
@@ -294,7 +296,8 @@ export default function MasonryGrid({
       onKeyDown={onGridKeyDown}
     >
       <div className="arc-masonry-grid__inner" style={{ height: totalHeight, position: 'relative' }}>
-        {allItems.map((item, index) => {
+        {renderedIndices.map((index) => {
+          const item = allItems[index]!;
           const layout = layouts.get(item.id);
           if (!layout) return null;
           const isSkeleton = item.id.startsWith(SKELETON_PREFIX);

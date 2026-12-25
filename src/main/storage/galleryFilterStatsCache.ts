@@ -1,13 +1,14 @@
 import type { LibraryScope } from './types';
 import type { GalleryFilterStats } from './galleryFilterStats';
 
-type StatsCacheEntry = {
-  stats: GalleryFilterStats;
-};
-
+const entries = new Map<string, GalleryFilterStats>();
+const MAX_ENTRIES = 8;
 let cachedRoot: string | null = null;
-let cachedKey: string | null = null;
-let cachedEntry: StatsCacheEntry | null = null;
+let revision = 0;
+
+export function filterStatsRevision(): number {
+  return revision;
+}
 
 export function buildGalleryFilterStatsCacheKey(opts: {
   libraryScope?: LibraryScope;
@@ -35,24 +36,33 @@ export function getCachedGalleryFilterStats(
   root: string,
   cacheKey: string
 ): GalleryFilterStats | null {
-  if (cachedRoot === root && cachedKey === cacheKey && cachedEntry) {
-    return cachedEntry.stats;
-  }
-  return null;
+  if (cachedRoot !== root) return null;
+  const stats = entries.get(cacheKey);
+  if (!stats) return null;
+  entries.delete(cacheKey);
+  entries.set(cacheKey, stats);
+  return stats;
 }
 
 export function setCachedGalleryFilterStats(
   root: string,
   cacheKey: string,
-  stats: GalleryFilterStats
+  stats: GalleryFilterStats,
+  startedAtRevision: number
 ): void {
+  if (startedAtRevision !== revision) return;
+  if (cachedRoot !== root) entries.clear();
   cachedRoot = root;
-  cachedKey = cacheKey;
-  cachedEntry = { stats };
+  entries.delete(cacheKey);
+  entries.set(cacheKey, stats);
+  if (entries.size > MAX_ENTRIES) {
+    const oldest = entries.keys().next().value;
+    if (oldest !== undefined) entries.delete(oldest);
+  }
 }
 
 export function invalidateGalleryFilterStatsCache(): void {
+  revision++;
   cachedRoot = null;
-  cachedKey = null;
-  cachedEntry = null;
+  entries.clear();
 }

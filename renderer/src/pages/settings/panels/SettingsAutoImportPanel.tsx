@@ -141,7 +141,7 @@ function FolderEditor({ draft, onChange, onClose, onSave, pickFolder, busy, erro
               <Button size="m" onClick={pickFolder} disabled={busy}>{draft.path ? 'Изменить путь' : 'Выбрать папку'}</Button>
               <span className="text-s arc-settings-action-row__meta" title={draft.path || undefined}>{draft.path || 'Папка не выбрана'}</span>
             </div>
-            <label className="field">
+            <label className={`field input-live${draft.name ? ' has-value' : ''}`} data-live-input>
               <input className="input" value={draft.name ?? ''} placeholder="Название папки"
                 aria-label="Название папки" disabled={busy} onChange={(event) => onChange({ ...draft, name: event.currentTarget.value })} />
             </label>

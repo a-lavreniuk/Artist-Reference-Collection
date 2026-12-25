@@ -18,6 +18,7 @@ import {
   importExistingCardFolder,
   listCardsFromDbReadonly,
   listExpiredTrashCardIds,
+  purgeTrashedCards,
   restoreCardFromStorage
 } from './libraryStorage';
 import type { CardIndexRow, ListCardsParams } from './types';
@@ -141,10 +142,7 @@ export async function purgeExpiredTrash(
     for (const lib of libraries) {
       if (!existsSync(lib.path)) continue;
       const ids = listExpiredTrashCardIds(lib.path, cutoffIso);
-      for (const id of ids) {
-        await deleteCardFromStorage(lib.path, id);
-        n += 1;
-      }
+      n += await purgeTrashedCards(lib.path, ids);
     }
     return n;
   });

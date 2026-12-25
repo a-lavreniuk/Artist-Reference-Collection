@@ -17,7 +17,7 @@ export default function ConfirmCollectionDeleteModal({
   return (
     <ConfirmTypeToDeleteModal
       title={isSection ? 'Удалить раздел?' : 'Удалить коллекцию?'}
-      message={`Удаление ${entityGen} не затрагивает карточки — они останутся в галерее. Это действие не обратимо. Пожалуйста, введите название ${entityGen}, чтобы подтвердить удаление.`}
+      message={`Удаление ${entityGen} не затрагивает карточки — они останутся в галерее. Это действие нельзя отменить.`}
       confirmName={collectionName}
       titleId="arcDeleteCollectionTitle"
       panelId="confirm-delete-collection-modal"

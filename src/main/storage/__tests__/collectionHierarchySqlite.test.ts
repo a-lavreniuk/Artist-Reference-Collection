@@ -93,11 +93,19 @@ describe.skipIf(!sqliteOk)('collection parent_id schema', () => {
       ).run(new Date().toISOString());
       db.prepare(`INSERT INTO card_collections (card_id, collection_id) VALUES ('card-1', 's1')`).run();
 
+      db.prepare("INSERT INTO card_collections (card_id, collection_id) VALUES ('card-1', 'c1')").run();
+      const filtered = getCollectionCountsAndPreviewsFiltered(
+        tmpRoot, { ...emptyGalleryAdvancedFilters(), tagPresence: 'untagged' }, 4
+      );
+      expect(filtered.counts).toEqual({ c1: 1, s1: 1 });
+      expect(filtered.previews.c1.map((card) => card.id)).toEqual(['card-1']);
+      expect(filtered.previews.s1[0]?.collectionIds.sort()).toEqual(['c1', 's1']);
       const counts = getCollectionCardCounts(tmpRoot);
       expect(counts.c1).toBe(1);
       expect(counts.s1).toBe(1);
       expect(listCollections(tmpRoot).map((c) => c.id).sort()).toEqual(['c1', 's1']);
     } finally {
+      closeLibraryDb();
       await rm(tmpRoot, { recursive: true, force: true });
     }
   });
@@ -150,6 +158,7 @@ describe.skipIf(!sqliteOk)('collection parent_id schema', () => {
       expect(getCollectionCardCounts(tmpRoot).c1).toBe(1);
       expect(getCollectionCardCounts(tmpRoot).c2).toBe(1);
     } finally {
+      closeLibraryDb();
       await rm(tmpRoot, { recursive: true, force: true });
     }
   });

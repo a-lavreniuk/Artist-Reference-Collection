@@ -678,7 +678,7 @@ export default function CardDetailOverlay({
 
   useEffect(() => {
     const ids = collectDetailPrefetchCardIds(cardId, neighborCardIds, previewQueueCardIds);
-    let cancelled = false;
+    const controller = new AbortController();
     void (async () => {
       const images: CardRecord[] = [];
       for (const id of ids) {
@@ -687,14 +687,14 @@ export default function CardDetailOverlay({
           cached = (await getCardById(id)) ?? undefined;
           if (cached) rememberCardInCache(cardCacheRef.current, cached);
         }
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         if (cached?.type === 'image') images.push(cached);
       }
       if (images.length === 0) return;
-      await preloadCardDetailOriginals(images, readGridSize());
+      await preloadCardDetailOriginals(images, readGridSize(), controller.signal);
     })();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [cardId, neighborCardIds, previewQueueCardIds]);
 

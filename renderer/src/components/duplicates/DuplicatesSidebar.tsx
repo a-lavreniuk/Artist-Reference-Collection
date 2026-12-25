@@ -46,7 +46,7 @@ function thumbUrlForSide(
   thumbUrls: Record<string, string>
 ): string | undefined {
   const abs = side === 'a' ? pair.previewAbsA : pair.previewAbsB;
-  const fromAbs = lookupThumbUrl(thumbUrls, abs);
+  const fromAbs = lookupThumbUrl(thumbUrls, abs ?? undefined);
   if (fromAbs) return fromAbs;
   const rel = smallThumbRel(side === 'a' ? pair.cardA : pair.cardB);
   return lookupThumbUrl(thumbUrls, rel ?? undefined);
@@ -144,6 +144,7 @@ export default function DuplicatesSidebar({
               <span className="text-m arc-duplicates-sidebar__stat-label">Дублей найдено</span>
               <span className="text-m arc-duplicates-sidebar__stat-value">
                 {duplicatesFound.toLocaleString('ru-RU')}
+                {duplicatesFound > pairs.length ? ` (показано ${pairs.length.toLocaleString('ru-RU')})` : null}
               </span>
             </div>
             <div className="arc-duplicates-sidebar__stat">
@@ -206,10 +207,10 @@ export default function DuplicatesSidebar({
             >
               <div className="arc-duplicates-row__thumbs">
                 <span className="arc-duplicates-row__thumb">
-                  {urlA ? <img src={urlA} alt="" /> : null}
+                  {urlA ? <img src={urlA} loading="lazy" decoding="async" alt="" /> : null}
                 </span>
                 <span className="arc-duplicates-row__thumb">
-                  {urlB ? <img src={urlB} alt="" /> : null}
+                  {urlB ? <img src={urlB} loading="lazy" decoding="async" alt="" /> : null}
                 </span>
               </div>
               <div className="arc-duplicates-row__body">

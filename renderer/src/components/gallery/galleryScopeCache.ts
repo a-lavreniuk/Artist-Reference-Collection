@@ -22,11 +22,14 @@ export function getGalleryCacheHit(key: string): GalleryScopeSnapshot | undefine
   return isGalleryCacheHit(snapshot) ? snapshot : undefined;
 }
 
+const MAX_SNAPSHOTS = 12;
 const snapshots = new Map<string, GalleryScopeSnapshot>();
 
 export function getGallerySnapshot(key: string): GalleryScopeSnapshot | undefined {
   const snap = snapshots.get(key);
   if (!snap) return undefined;
+  snapshots.delete(key);
+  snapshots.set(key, snap);
   return {
     cards: [...snap.cards],
     srcMap: { ...snap.srcMap },
@@ -37,6 +40,7 @@ export function getGallerySnapshot(key: string): GalleryScopeSnapshot | undefine
 }
 
 export function setGallerySnapshot(key: string, snapshot: GalleryScopeSnapshot): void {
+  snapshots.delete(key);
   snapshots.set(key, {
     cards: [...snapshot.cards],
     srcMap: { ...snapshot.srcMap },
@@ -44,6 +48,10 @@ export function setGallerySnapshot(key: string, snapshot: GalleryScopeSnapshot):
     hasMore: snapshot.hasMore,
     settled: snapshot.settled
   });
+  if (snapshots.size > MAX_SNAPSHOTS) {
+    const oldest = snapshots.keys().next().value;
+    if (oldest !== undefined) snapshots.delete(oldest);
+  }
 }
 
 export function invalidateAllGallerySnapshots(): void {

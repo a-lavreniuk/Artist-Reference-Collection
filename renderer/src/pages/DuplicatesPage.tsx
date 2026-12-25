@@ -84,6 +84,7 @@ export default function DuplicatesPage() {
   const [mode, setMode] = useState<DuplicatesCompareMode>('sideBySide');
 
   const [scannedCards, setScannedCards] = useState(0);
+  const [duplicatesFound, setDuplicatesFound] = useState(0);
   const [spaceSavedBytes, setSpaceSavedBytes] = useState(0);
   const [progress, setProgress] = useState({ scannedCards: 0, totalCards: 0, duplicatesFound: 0, etaMs: null as number | null });
 
@@ -94,6 +95,7 @@ export default function DuplicatesPage() {
   const [selectedLibraryIds, setSelectedLibraryIds] = useState<string[]>([]);
   const [pendingDelete, setPendingDelete] = useState<{ side: 'a' | 'b' } | null>(null);
 
+  const thumbGeneration = useRef(0);
   const alertHandledRef = useRef(false);
   const scanInFlightRef = useRef(false);
   const [sidebarWidth, setSidebarWidth] = useState(() => readDuplicatesSidebarWidth());
@@ -165,7 +167,7 @@ export default function DuplicatesPage() {
   const applyResults = useCallback(
     async (
       scannedPairs: ScannedDuplicatePair[],
-      stats: { scannedCards: number; spaceSavedBytes: number }
+      stats: { scannedCards: number; spaceSavedBytes: number; duplicatesFound: number }
     ) => {
       const nextStatuses: Record<string, DuplicatePairStatus> = {};
       for (const pair of scannedPairs) nextStatuses[pairKey(pair)] = 'queued';
@@ -174,7 +176,11 @@ export default function DuplicatesPage() {
       setSelectedIndex(0);
       setScannedCards(stats.scannedCards);
       setSpaceSavedBytes(stats.spaceSavedBytes);
+      setDuplicatesFound(stats.duplicatesFound);
 
+      setPhase('results');
+      setThumbUrls({});
+      const generation = ++thumbGeneration.current;
       const paths = new Set<string>();
       for (const pair of scannedPairs) {
         const a = pair.previewAbsA || smallThumbRel(pair.cardA);
@@ -183,21 +189,20 @@ export default function DuplicatesPage() {
         if (b) paths.add(b);
       }
       if (window.arc?.toFileUrls && paths.size > 0) {
-        setThumbUrls(await window.arc.toFileUrls([...paths]));
-      } else {
-        setThumbUrls({});
+        void window.arc.toFileUrls([...paths]).then((urls) => {
+          if (generation === thumbGeneration.current) setThumbUrls(urls);
+        }).catch(() => undefined);
       }
-      setPhase('results');
     },
     []
   );
 
   const startScan = useCallback(
-    async (resetSession: boolean) => {
+    async (resetSession: boolean, fromAlert = false) => {
       const arc = window.arc;
       if (!arc?.runDuplicateScan) return;
       if (scanInFlightRef.current) return;
-      if (libraries.length > 1 && selectedLibraryIds.length === 0) return;
+      if (!fromAlert && libraries.length > 1 && selectedLibraryIds.length === 0) return;
       scanInFlightRef.current = true;
       setProgress({ scannedCards: 0, totalCards: 0, duplicatesFound: 0, etaMs: null });
       setPhase('scanning');
@@ -207,9 +212,10 @@ export default function DuplicatesPage() {
           setProgress(p);
         }) ?? (() => {});
 
-      const began = await arc.maintenanceBegin?.({ silentUi: true });
-      const lockToken = began && 'token' in began ? began.token : undefined;
+      let lockToken: string | undefined;
       try {
+        const began = await arc.maintenanceBegin?.({ silentUi: true });
+        lockToken = began && 'token' in began ? began.token : undefined;
         const allSelected = libraries.length > 1 && selectedLibraryIds.length === libraries.length;
         const scope =
           libraries.length > 1
@@ -217,7 +223,7 @@ export default function DuplicatesPage() {
               ? { mode: 'all' as const }
               : { mode: 'ids' as const, libraryIds: selectedLibraryIds }
             : { mode: 'current' as const };
-        const res = await arc.runDuplicateScan({ thresholdPct: threshold, resetSession, scope });
+        const res = await arc.runDuplicateScan({ thresholdPct: threshold, resetSession, scope, fromAlert });
         if (res.busy) {
           setPhase('ready');
           return;
@@ -237,9 +243,14 @@ export default function DuplicatesPage() {
         }
         await applyResults(res.pairs as ScannedDuplicatePair[], {
           scannedCards: res.scannedCards,
+          duplicatesFound: res.duplicatesFound,
           spaceSavedBytes: res.spaceSavedBytes
         });
-      } catch {
+      } catch (error) {
+        showAppNotification({
+          message: error instanceof Error ? error.message : 'Не удалось открыть результаты поиска дублей',
+          variant: 'danger'
+        });
         setPhase('ready');
       } finally {
         scanInFlightRef.current = false;
@@ -258,7 +269,7 @@ export default function DuplicatesPage() {
     if (alertHandledRef.current) return;
     if (searchParams.get('from') !== 'alert') return;
     alertHandledRef.current = true;
-    void startScan(false);
+    void startScan(false, true);
   }, [searchParams, startScan]);
 
   const currentPair = pairs[selectedIndex] ?? null;
@@ -282,8 +293,10 @@ export default function DuplicatesPage() {
         currentPair.previewAbsB,
         currentPair.cardB
       );
-      const a = aPath ? await arc.toFileUrl(aPath) : null;
-      const b = bPath ? await arc.toFileUrl(bPath) : null;
+      const [a, b] = await Promise.all([
+        aPath ? arc.toFileUrl(aPath) : null,
+        bPath ? arc.toFileUrl(bPath) : null
+      ]);
       if (cancelled) return;
       setUrlA(a);
       setUrlB(b);
@@ -320,7 +333,9 @@ export default function DuplicatesPage() {
           advanceSelection(selectedIndex, next);
           return next;
         });
-        window.dispatchEvent(new Event(ARC_CARDS_CHANGED_EVENT));
+        if (status === 'replaced') {
+          window.dispatchEvent(new Event(ARC_CARDS_CHANGED_EVENT));
+        }
       } catch (err) {
         showAppNotification({
           message: err instanceof Error ? err.message : 'Не удалось выполнить действие',
@@ -418,8 +433,6 @@ export default function DuplicatesPage() {
     setUrlA(null);
     setUrlB(null);
   }, []);
-
-  const duplicatesFound = pairs.length;
 
   const queueComplete = useMemo(() => {
     if (phase !== 'results') return false;

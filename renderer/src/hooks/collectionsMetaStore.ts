@@ -1,9 +1,10 @@
 import {
   ARC_CARDS_CHANGED_EVENT,
   ARC_COLLECTIONS_CHANGED_EVENT,
-  getCollectionsSidebarMeta,
-  type CollectionsSidebarMeta
+  getCollectionsSidebarMeta
 } from '../services/db';
+import type { CollectionsSidebarMeta } from '../services/db/collections';
+import type { CardEdit } from '../services/db/events';
 
 type Listener = () => void;
 
@@ -23,7 +24,17 @@ function bindWindow(): void {
     void loadCollectionsMeta({ force: true });
   };
   window.addEventListener(ARC_COLLECTIONS_CHANGED_EVENT, refresh);
-  window.addEventListener(ARC_CARDS_CHANGED_EVENT, refresh);
+  window.addEventListener(ARC_CARDS_CHANGED_EVENT, (event) => {
+    const edit = (event as CustomEvent<CardEdit>).detail;
+    if (snapshot && !edit?.collectionsChanged && Array.isArray(edit?.cardIds)) {
+      const changed = new Set(edit.cardIds);
+      const visible = Object.values(snapshot.previews).some((rows) =>
+        rows.some((card) => changed.has(card.id))
+      );
+      if (!visible) return;
+    }
+    refresh();
+  });
   window.addEventListener('arc:library-changed', refresh);
   window.addEventListener('storage', refresh);
 }

@@ -94,6 +94,7 @@ describe.skipIf(!sqliteOk)('ensureCardMetaLayout', () => {
       expect(existsSync(path.join(metaDir, 'thumb_s.webp'))).toBe(true);
       expect(existsSync(path.join(cardDir, 'original.jpg'))).toBe(true);
     } finally {
+      closeLibraryDb();
       await rm(tmpRoot, { recursive: true, force: true });
     }
   });

@@ -1,3 +1,6 @@
+import type { CardMembershipChange } from '@arc-main-shared/cardMembership';
+import { invalidateTagsCache, resolveBackend } from '../../services/db/backend';
+import { notifyCardsChanged, notifyMoodboardBoardChanged, notifyTagsChanged } from '../../services/db/events';
 import type { CardRecord } from '../../services/db';
 import {
   addCardToMoodboard,
@@ -6,7 +9,7 @@ import {
   permanentDeleteCard,
   removeCardFromMoodboard,
   restoreCard,
-  softDeleteCard,
+  softDeleteCards,
   updateCardPayload
 } from '../../services/db';
 import { addCollectionToCardIds, removeCollectionFromCardIds } from '@arc-main-shared/collectionHierarchy';
@@ -33,11 +36,8 @@ export async function bulkSendToTrash(
   cardIds: readonly string[],
   libraryIdByCard?: ReadonlyMap<string, string | undefined>
 ): Promise<string[]> {
-  const affected: string[] = [];
-  for (const cardId of cardIds) {
-    await softDeleteCard(cardId, libraryIdByCard?.get(cardId));
-    affected.push(cardId);
-  }
+  const affected = [...new Set(cardIds)];
+  await softDeleteCards(affected.map((cardId) => ({ cardId, libraryId: libraryIdByCard?.get(cardId) })));
   return affected;
 }
 
@@ -97,10 +97,36 @@ export async function bulkRestore(
   return affected;
 }
 
+/** Null means local storage or a renderer with an older preload. */
+async function applySelection(change: CardMembershipChange): Promise<string[] | null> {
+  if (!change.cardIds.length) return [];
+  if (typeof window === 'undefined' || !window.arc?.storageChangeCardMembership || await resolveBackend() !== 'file') {
+    return null;
+  }
+  let affected: string[] | undefined;
+  try {
+    affected = await window.arc.storageChangeCardMembership(change);
+    return affected;
+  } finally {
+    // A disk error can interrupt the batch after some cards have been saved.
+    if (!affected || affected.length) {
+      if (change.kind === 'tag') invalidateTagsCache();
+      notifyCardsChanged({
+        cardIds: affected ?? change.cardIds,
+        collectionsChanged: change.kind === 'collection'
+      });
+      if (change.kind === 'tag') notifyTagsChanged();
+      if (change.kind === 'moodboard' && !change.selected) notifyMoodboardBoardChanged();
+    }
+  }
+}
+
 export async function bulkAddMissingToMoodboard(
   cardIds: readonly string[],
   moodboardCardIds: ReadonlySet<string>
 ): Promise<string[]> {
+  const saved = await applySelection({ kind: 'moodboard', selected: true, cardIds: [...cardIds] });
+  if (saved) return saved;
   const affected: string[] = [];
   for (const cardId of cardIds) {
     if (moodboardCardIds.has(cardId)) continue;
@@ -114,6 +140,8 @@ export async function bulkRemoveFromMoodboard(
   cardIds: readonly string[],
   moodboardCardIds: ReadonlySet<string>
 ): Promise<string[]> {
+  const saved = await applySelection({ kind: 'moodboard', selected: false, cardIds: [...cardIds] });
+  if (saved) return saved;
   const affected: string[] = [];
   for (const cardId of cardIds) {
     if (!moodboardCardIds.has(cardId)) continue;
@@ -127,6 +155,8 @@ export async function bulkAddToCollection(
   cardIds: readonly string[],
   collectionId: string
 ): Promise<string[]> {
+  const saved = await applySelection({ kind: 'collection', id: collectionId, selected: true, cardIds: [...cardIds] });
+  if (saved) return saved;
   const collections = await getAllCollections();
   const affected: string[] = [];
   for (const cardId of cardIds) {
@@ -149,6 +179,8 @@ export async function bulkRemoveFromCollection(
   cardIds: readonly string[],
   collectionId: string
 ): Promise<string[]> {
+  const saved = await applySelection({ kind: 'collection', id: collectionId, selected: false, cardIds: [...cardIds] });
+  if (saved) return saved;
   const collections = await getAllCollections();
   const affected: string[] = [];
   for (const cardId of cardIds) {
@@ -175,6 +207,8 @@ export async function bulkAddTagToCards(
   cardIds: readonly string[],
   tagId: string
 ): Promise<string[]> {
+  const saved = await applySelection({ kind: 'tag', id: tagId, selected: true, cardIds: [...cardIds] });
+  if (saved) return saved;
   const affected: string[] = [];
   for (const cardId of cardIds) {
     const card = await getCardById(cardId);
@@ -189,6 +223,8 @@ export async function bulkRemoveTagFromCards(
   cardIds: readonly string[],
   tagId: string
 ): Promise<string[]> {
+  const saved = await applySelection({ kind: 'tag', id: tagId, selected: false, cardIds: [...cardIds] });
+  if (saved) return saved;
   const affected: string[] = [];
   for (const cardId of cardIds) {
     const card = await getCardById(cardId);

@@ -5930,6 +5930,21 @@ html[data-theme="light"] .arc-card-detail-video-controls[data-elevation="sunken"
   white-space: pre-wrap;
 }
 
+.arc-modal__slot-text button.inline-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.arc-modal__slot-text button.inline-link:is(:hover, :focus-visible) {
+  color: var(--typo-tone-primary-hover);
+  text-decoration-thickness: 2px;
+}
+
 .arc-modal__slot-text--muted {
   color: var(--text-elev-secondary);
 }
