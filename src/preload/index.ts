@@ -498,6 +498,7 @@ contextBridge.exposeInMainWorld('arc', {
       closeToTrayOnWindowClose: boolean;
       importSourceFilesAction: 'ask' | 'trash';
       deleteCardsUseTrash: boolean;
+      confirmCardDeletion: boolean;
       trashRetentionDays: 7 | 30 | 90 | 0;
       screenshotsEnabled: boolean;
       screenshotFormat: 'png' | 'jpg' | 'webp';
@@ -525,6 +526,7 @@ contextBridge.exposeInMainWorld('arc', {
       closeToTrayOnWindowClose: boolean;
       importSourceFilesAction: 'ask' | 'trash';
       deleteCardsUseTrash: boolean;
+      confirmCardDeletion: boolean;
       trashRetentionDays: 7 | 30 | 90 | 0;
       screenshotsEnabled: boolean;
       screenshotFormat: 'png' | 'jpg' | 'webp';

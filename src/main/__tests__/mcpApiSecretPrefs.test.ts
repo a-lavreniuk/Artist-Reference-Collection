@@ -59,3 +59,15 @@ describe('appPreferences mcpApiSecret', () => {
     expect(sanitized.mcpApiSecret).toBe(mcp);
   });
 });
+
+
+describe('card deletion confirmation preference', () => {
+  it('defaults to confirmation for new and existing preferences', () => {
+    expect(defaultAppPreferences().confirmCardDeletion).toBe(true);
+    expect(sanitizeAppPreferencesFromDisk({ version: 1 }).confirmCardDeletion).toBe(true);
+  });
+
+  it('preserves an explicit disabled value', () => {
+    expect(sanitizeAppPreferencesFromDisk({ version: 1, confirmCardDeletion: false }).confirmCardDeletion).toBe(false);
+  });
+});

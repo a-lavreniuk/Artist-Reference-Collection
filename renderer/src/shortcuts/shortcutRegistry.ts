@@ -41,6 +41,7 @@ export type ShortcutId =
   | 'gallery.openInNewWindow'
   | 'collections.create'
   | 'collections.createSection'
+  | 'detail.delete'
   | 'detail.previous'
   | 'detail.next'
   | 'detail.copySettings'
@@ -368,6 +369,14 @@ export const SHORTCUTS: readonly ShortcutDefinition[] = [
     groupId: 'moodboard',
     label: 'Вписать в экран',
     defaultAccelerator: 'CommandOrControl+Shift+0',
+    scope: 'renderer',
+    settingsVisible: true
+  },
+  {
+    id: 'detail.delete',
+    groupId: 'detail',
+    label: 'Удалить карточку',
+    defaultAccelerator: 'Delete',
     scope: 'renderer',
     settingsVisible: true
   },

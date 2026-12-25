@@ -1,10 +1,11 @@
+import { getAppPreferencesSync } from '../../services/appPreferencesRuntime';
 import { useCallback, useMemo, useState } from 'react';
 import { ContextMenu } from '../context-menu';
 import { useContextMenuAtPointer } from '../../hooks/useContextMenuAtPointer';
 import type { CardRecord } from '../../services/db';
 import {
   addCollection,
-  deleteCard,
+  softDeleteCard,
   getCardById,
   permanentDeleteCard,
   restoreCard,
@@ -81,7 +82,7 @@ export function useGalleryCardContextMenu({
   const [previewFrameCard, setPreviewFrameCard] = useState<CardRecord | null>(null);
   const [collectionsCardId, setCollectionsCardId] = useState<string | null>(null);
   const [collectionsCard, setCollectionsCard] = useState<CardRecord | null>(null);
-  const [permanentDeleteCardId, setPermanentDeleteCardId] = useState<string | null>(null);
+  const [pendingDeletion, setPendingDeletion] = useState<{ card: CardRecord; permanent: boolean } | null>(null);
 
   const menuCard = useMemo(
     () => (menuCardId ? cards.find((card) => card.id === menuCardId) ?? null : null),
@@ -198,8 +199,18 @@ export function useGalleryCardContextMenu({
             await bulkHandlers?.onBulkSendToTrash?.(targetIds);
             return;
           }
-          await deleteCard(menuCard.id);
-          notifyTrashWithUndo(menuCard.id, onCardDeleted);
+          const permanent = !getAppPreferencesSync().deleteCardsUseTrash;
+          if (getAppPreferencesSync().confirmCardDeletion) {
+            setPendingDeletion({ card: menuCard, permanent });
+            return;
+          }
+          if (permanent) {
+            await permanentDeleteCard(menuCard.id, undefined, menuCard.libraryId);
+            notifyPermanentDelete(1);
+          } else {
+            await softDeleteCard(menuCard.id, menuCard.libraryId);
+            notifyTrashWithUndo(menuCard.id, onCardDeleted);
+          }
           await onCardDeleted();
         },
         onRestore: async () => {
@@ -231,15 +242,15 @@ export function useGalleryCardContextMenu({
             void bulkHandlers?.onBulkPermanentDelete?.(targetIds);
             return;
           }
-          if (scope.kind === 'trash') {
+          if (getAppPreferencesSync().confirmCardDeletion) {
+            setPendingDeletion({ card: menuCard, permanent: true });
+          } else {
             void (async () => {
               await permanentDeleteCard(menuCard.id, undefined, menuCard.libraryId);
               notifyPermanentDelete(1);
               await onCardDeleted();
             })();
-            return;
           }
-          setPermanentDeleteCardId(menuCard.id);
         },
         onRemoveFromCollection: scopeCollectionId
           ? async () => {
@@ -356,12 +367,18 @@ export function useGalleryCardContextMenu({
         />
       ) : null}
 
-      {permanentDeleteCardId ? (
+      {pendingDeletion ? (
         <ConfirmPermanentDeleteCardModal
-          onClose={() => setPermanentDeleteCardId(null)}
+          permanent={pendingDeletion.permanent}
+          onClose={() => setPendingDeletion(null)}
           onConfirm={async () => {
-            await permanentDeleteCard(permanentDeleteCardId);
-            notifyPermanentDelete(1);
+            if (pendingDeletion.permanent) {
+              await permanentDeleteCard(pendingDeletion.card.id, undefined, pendingDeletion.card.libraryId);
+              notifyPermanentDelete(1);
+            } else {
+              await softDeleteCard(pendingDeletion.card.id, pendingDeletion.card.libraryId);
+              notifyTrashWithUndo(pendingDeletion.card.id, onCardDeleted);
+            }
             await onCardDeleted();
           }}
         />

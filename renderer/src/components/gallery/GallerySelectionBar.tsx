@@ -128,7 +128,7 @@ export default function GallerySelectionBar({
             <ActionButton label="Добавить метки" iconClass="arc-icon-tag-plus" onClick={onTagsAction} />
           ) : null}
           {onTrashAction ? (
-            <ActionButton label="Отправить в корзину" iconClass="arc-icon-trash" onClick={onTrashAction} />
+            <ActionButton label="Удалить карточки" iconClass="arc-icon-trash" onClick={onTrashAction} />
           ) : null}
         </>
       )}

@@ -69,7 +69,7 @@ function multiSelectLibraryMenuRows(input: BuildCardContextMenuRowsInput): Conte
 
   rows.push(
     { type: 'separator', key: 'sep-danger' },
-    itemRow('trash', 'Отправить в корзину', 'arc-icon-trash', actions.onSendToTrash)
+    itemRow('trash', 'Удалить карточку', 'arc-icon-trash', actions.onSendToTrash)
   );
 
   return rows;
@@ -169,7 +169,7 @@ function libraryMenuRows(input: BuildCardContextMenuRowsInput): ContextMenuRow[]
 
   rows.push(
     { type: 'separator', key: 'sep-danger' },
-    itemRow('trash', 'Отправить в корзину', 'arc-icon-trash', actions.onSendToTrash)
+    itemRow('trash', 'Удалить карточку', 'arc-icon-trash', actions.onSendToTrash)
   );
 
   return rows;

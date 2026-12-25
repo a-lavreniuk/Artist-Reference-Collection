@@ -7,12 +7,14 @@ type Props = {
   onClose: () => void;
   onConfirm: () => Promise<void>;
   hostClassName?: string;
+  permanent?: boolean;
 };
 
 export default function ConfirmPermanentDeleteCardModal({
   onClose,
   onConfirm,
-  hostClassName = ''
+  hostClassName = '',
+  permanent = true
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
@@ -51,7 +53,7 @@ export default function ConfirmPermanentDeleteCardModal({
         >
           <header className="arc-modal__header arc-modal__header--title">
             <h3 className="arc-modal__title" id="arcCardPermanentDeleteTitle">
-              Удалить навсегда?
+              {permanent ? 'Удалить навсегда?' : 'Удалить карточки?'}
             </h3>
             <button type="button" className="arc-modal__close" aria-label="Закрыть" onClick={requestClose}>
               <span className="tab-icon arc-icon-close" aria-hidden="true" />
@@ -60,7 +62,7 @@ export default function ConfirmPermanentDeleteCardModal({
           <div className="arc-modal__body">
             <div className="arc-modal__slot">
               <p className="arc-modal__slot-text">
-                Карточка и все файлы будут удалены без возможности восстановления.
+                {permanent ? 'Карточки и все файлы будут удалены без возможности восстановления.' : 'Карточки переместятся в корзину. Их можно будет восстановить позже.'}
               </p>
             </div>
           </div>
@@ -71,7 +73,7 @@ export default function ConfirmPermanentDeleteCardModal({
               disabled={busy}
               onClick={() => void handleConfirm()}
             >
-              <span className="btn-ds__value">{busy ? 'Удаление…' : 'Удалить навсегда'}</span>
+              <span className="btn-ds__value">{busy ? 'Удаление…' : permanent ? 'Удалить навсегда' : 'Удалить'}</span>
             </button>
             <div className="arc-modal__footer-right">
               <button type="button" className="btn btn-outline btn-ds btn-s" disabled={busy} onClick={requestClose}>

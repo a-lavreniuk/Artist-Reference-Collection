@@ -72,6 +72,9 @@ function normalizePatch(patch: Partial<AppPreferencesV1>, current: AppPreference
   if ('deleteCardsUseTrash' in patch && typeof patch.deleteCardsUseTrash === 'boolean') {
     next.deleteCardsUseTrash = patch.deleteCardsUseTrash;
   }
+  if ('confirmCardDeletion' in patch && typeof patch.confirmCardDeletion === 'boolean') {
+    next.confirmCardDeletion = patch.confirmCardDeletion;
+  }
   if ('trashRetentionDays' in patch) {
     next.trashRetentionDays = sanitizeTrashRetentionDays(patch.trashRetentionDays);
   }
@@ -277,6 +280,9 @@ function applyPatchLocal(current: AppPreferencesV1, patch: Partial<AppPreference
   }
   if ('deleteCardsUseTrash' in patch && typeof patch.deleteCardsUseTrash === 'boolean') {
     next.deleteCardsUseTrash = patch.deleteCardsUseTrash;
+  }
+  if ('confirmCardDeletion' in patch && typeof patch.confirmCardDeletion === 'boolean') {
+    next.confirmCardDeletion = patch.confirmCardDeletion;
   }
   if ('trashRetentionDays' in patch) {
     next.trashRetentionDays = sanitizeTrashRetentionDays(patch.trashRetentionDays);

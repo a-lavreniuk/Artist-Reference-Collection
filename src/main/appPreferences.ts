@@ -64,6 +64,7 @@ export type AppPreferencesV1 = {
   closeToTrayOnWindowClose: boolean;
   importSourceFilesAction: ImportSourceFilesAction;
   deleteCardsUseTrash: boolean;
+  confirmCardDeletion: boolean;
   /** Days to keep soft-deleted cards; 0 = never auto-purge. */
   trashRetentionDays: TrashRetentionDays;
   screenshotsEnabled: boolean;
@@ -164,6 +165,7 @@ export function defaultAppPreferences(): AppPreferencesV1 {
     closeToTrayOnWindowClose: true,
     importSourceFilesAction: 'ask',
     deleteCardsUseTrash: true,
+    confirmCardDeletion: true,
     trashRetentionDays: 30,
     screenshotsEnabled: true,
     screenshotFormat: 'webp',
@@ -372,6 +374,7 @@ function sanitizeFromDisk(raw: Partial<AppPreferencesV1> & Record<string, unknow
       typeof raw.closeToTrayOnWindowClose === 'boolean' ? raw.closeToTrayOnWindowClose : d.closeToTrayOnWindowClose,
     importSourceFilesAction: sanitizeImportAction(raw.importSourceFilesAction),
     deleteCardsUseTrash: typeof raw.deleteCardsUseTrash === 'boolean' ? raw.deleteCardsUseTrash : d.deleteCardsUseTrash,
+    confirmCardDeletion: typeof raw.confirmCardDeletion === 'boolean' ? raw.confirmCardDeletion : d.confirmCardDeletion,
     trashRetentionDays: sanitizeTrashRetentionDays(raw.trashRetentionDays ?? d.trashRetentionDays),
     screenshotsEnabled: typeof raw.screenshotsEnabled === 'boolean' ? raw.screenshotsEnabled : d.screenshotsEnabled,
     screenshotFormat: sanitizeScreenshotFormat(raw.screenshotFormat),
@@ -521,6 +524,9 @@ function applyPatch(current: AppPreferencesV1, patch: Partial<AppPreferencesV1>)
   }
   if ('deleteCardsUseTrash' in patch && typeof patch.deleteCardsUseTrash === 'boolean') {
     next.deleteCardsUseTrash = patch.deleteCardsUseTrash;
+  }
+  if ('confirmCardDeletion' in patch && typeof patch.confirmCardDeletion === 'boolean') {
+    next.confirmCardDeletion = patch.confirmCardDeletion;
   }
   if ('trashRetentionDays' in patch) {
     next.trashRetentionDays = sanitizeTrashRetentionDays(patch.trashRetentionDays);

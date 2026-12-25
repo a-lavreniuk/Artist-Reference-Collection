@@ -15,6 +15,11 @@ export function resolveCardFeedNeighbors(
   };
 }
 
+/** После удаления остаёмся в списке: сначала следующий элемент, иначе предыдущий. */
+export function resolveCardAfterDeletion(neighbors?: CardFeedNeighbors): string | null {
+  return neighbors?.next ?? neighbors?.prev ?? null;
+}
+
 /** Кнопки листания скрыты, если в группе нет ни одного соседа. */
 export function shouldShowDetailNavButtons(neighbors?: CardFeedNeighbors): boolean {
   if (!neighbors) return false;

@@ -135,6 +135,12 @@ export default function SettingsGeneralPanel() {
             disabled={disabled}
             onPressedChange={(deleteCardsUseTrash) => void update({ deleteCardsUseTrash })}
           />
+          <SettingsToggleRow
+            label="Подтверждать удаление карточек"
+            pressed={prefs?.confirmCardDeletion !== false}
+            disabled={disabled}
+            onPressedChange={(confirmCardDeletion) => void update({ confirmCardDeletion })}
+          />
           {prefs?.deleteCardsUseTrash === true ? (
             <>
               <div className="arc-settings-desc-block">

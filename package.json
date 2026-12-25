@@ -1,6 +1,6 @@
 {
   "name": "artist-reference-collection",
-  "version": "0.1.25",
+  "version": "0.1.26",
   "description": "ARC — десктопное приложение для организации визуальных материалов",
   "main": "main/index.js",
   "scripts": {

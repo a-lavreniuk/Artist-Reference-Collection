@@ -106,6 +106,7 @@ export type AppPreferencesV1 = {
   closeToTrayOnWindowClose: boolean;
   importSourceFilesAction: ImportSourceFilesAction;
   deleteCardsUseTrash: boolean;
+  confirmCardDeletion: boolean;
   trashRetentionDays: TrashRetentionDays;
   screenshotsEnabled: boolean;
   screenshotFormat: ScreenshotFormat;
@@ -183,6 +184,7 @@ export function defaultAppPreferences(): AppPreferencesV1 {
     closeToTrayOnWindowClose: true,
     importSourceFilesAction: 'ask',
     deleteCardsUseTrash: true,
+    confirmCardDeletion: true,
     trashRetentionDays: 30,
     screenshotsEnabled: true,
     screenshotFormat: 'webp',

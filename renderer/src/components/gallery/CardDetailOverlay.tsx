@@ -1,3 +1,4 @@
+import { getAppPreferencesSync } from '../../services/appPreferencesRuntime';
 import {
   Fragment,
   startTransition,
@@ -54,7 +55,7 @@ import type { CardRecord, CategoryRecord, TagRecord } from '../../services/db';
 import {
   getMoodboardCardIds,
   addCardToMoodboard,
-  deleteCard,
+  softDeleteCard,
   restoreCard,
   permanentDeleteCard,
   addCollection,
@@ -139,6 +140,7 @@ import { isContextMenuOpen, isEditableTarget } from '../../shortcuts/shortcutGua
 import {
   collectDetailPrefetchCardIds,
   resolveCardFeedNeighbors,
+  resolveCardAfterDeletion,
   shouldShowDetailNavButtons,
   type CardFeedNeighbors
 } from './cardFeedNeighbors';
@@ -1495,15 +1497,23 @@ export default function CardDetailOverlay({
     );
   }, [card?.collectionIds, collectionsById, collCounts]);
 
+  const finishCardDeletion = () => {
+    const nextCardId = resolveCardAfterDeletion(neighborCardIds);
+    setConfirmDelete(false);
+    setConfirmPermanentDelete(false);
+    onDeleted();
+    if (nextCardId) openViewingCard(nextCardId);
+    else requestClose();
+  };
+
   const handleSoftDelete = async () => {
     if (!card || busy) return;
     setBusy(true);
     try {
       const id = card.id;
-      await deleteCard(id);
+      await softDeleteCard(id, card.libraryId);
       notifyTrashWithUndo(id, onDeleted);
-      onDeleted();
-      requestClose();
+      finishCardDeletion();
     } finally {
       setBusy(false);
     }
@@ -1561,10 +1571,22 @@ export default function CardDetailOverlay({
     try {
       await permanentDeleteCard(card.id, undefined, card.libraryId);
       notifyPermanentDelete(1);
-      onDeleted();
-      requestClose();
+      finishCardDeletion();
     } finally {
       setBusy(false);
+    }
+  };
+
+  const requestCardDeletion = () => {
+    if (!card || busy) return;
+    const permanent = inTrash || !getDeleteCardsUseTrash();
+    if (getAppPreferencesSync().confirmCardDeletion) {
+      if (permanent) setConfirmPermanentDelete(true);
+      else setConfirmDelete(true);
+    } else if (permanent) {
+      void handlePermanentDelete();
+    } else {
+      void handleSoftDelete();
     }
   };
 
@@ -1650,6 +1672,13 @@ export default function CardDetailOverlay({
     const onKey = (e: KeyboardEvent) => {
       if (isEditableTarget(e.target) || isContextMenuOpen()) return;
 
+      if (!detailLayerOpen && !e.repeat && matchesShortcut(e, 'detail.delete')) {
+        e.preventDefault();
+        e.stopPropagation();
+        requestCardDeletion();
+        return;
+      }
+
       if (matchesShortcut(e, 'detail.previous') && neighborCardIds?.prev) {
         e.preventDefault();
         openViewingCard(neighborCardIds.prev);
@@ -1718,6 +1747,7 @@ export default function CardDetailOverlay({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [
     applySettingsClipboard,
+    requestCardDeletion,
     detailLayerOpen,
     focusAnnotationByDelta,
     focusedAnnotationId,
@@ -2377,7 +2407,7 @@ export default function CardDetailOverlay({
                         className="btn btn-outline btn-icon-only btn-ds"
                         aria-label="Удалить навсегда"
                         disabled={busy}
-                        onClick={() => setConfirmPermanentDelete(true)}
+                        onClick={requestCardDeletion}
                       >
                         <span className="btn-icon-only__glyph arc-icon-trash" aria-hidden="true" />
                       </button>
@@ -2401,13 +2431,7 @@ export default function CardDetailOverlay({
                       className="btn btn-outline btn-icon-only btn-ds"
                       aria-label="Удалить карточку"
                       disabled={!card}
-                      onClick={() => {
-                        if (getDeleteCardsUseTrash()) {
-                          setConfirmDelete(true);
-                          return;
-                        }
-                        setConfirmPermanentDelete(true);
-                      }}
+                      onClick={requestCardDeletion}
                     >
                       <span className="btn-icon-only__glyph arc-icon-trash" aria-hidden="true" />
                     </button>

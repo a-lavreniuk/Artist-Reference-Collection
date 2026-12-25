@@ -1,3 +1,5 @@
+import { getAppPreferencesSync } from '../../services/appPreferencesRuntime';
+import ConfirmPermanentDeleteCardModal from './ConfirmPermanentDeleteCardModal';
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { CardRecord } from '../../services/db';
 import type { CardContextMenuScope } from './cardContextMenuTypes';
@@ -83,6 +85,7 @@ export function useGalleryMultiSelect({
   const selection = useGalleryCardSelection(orderedCardIds, resetKey, onOpenCard);
   const [collectionsOpen, setCollectionsOpen] = useState(false);
   const [tagsOpen, setTagsOpen] = useState(false);
+  const [pendingDeletion, setPendingDeletion] = useState<{ ids: string[]; permanent: boolean } | null>(null);
   const selectedIdsRef = useRef(selection.selectedIds);
   selectedIdsRef.current = selection.selectedIds;
   const selectionRef = useRef(selection);
@@ -185,14 +188,26 @@ export function useGalleryMultiSelect({
     );
   }, [moodboardCardIds, runBulk]);
 
+  const executeDeletion = useCallback(async (ids: string[], permanent: boolean) => {
+    const maps = libraryMapsFromCards(cardsById, ids);
+    if (permanent) {
+      await runBulk(() => bulkPermanentDelete(ids, maps.libraryIdByCard), formatPermanentDeleteToast);
+    } else {
+      await runBulk(() => bulkSendToTrash(ids, maps.libraryIdByCard), formatTrashToast, (affected) =>
+        undoTrash(affected, libraryMapsFromCards(cardsById, affected).libraryIdByCard));
+    }
+  }, [cardsById, runBulk]);
+
+  const requestDeletion = useCallback((ids: string[], permanent: boolean) => {
+    if (!ids.length) return;
+    if (getAppPreferencesSync().confirmCardDeletion) setPendingDeletion({ ids, permanent });
+    else void executeDeletion(ids, permanent);
+  }, [executeDeletion]);
+
   const onTrashAction = useCallback(() => {
     if (scope.kind === 'trash') return;
-    const ids = [...selectedIdsRef.current];
-    const maps = libraryMapsFromCards(cardsById, ids);
-    void runBulk(() => bulkSendToTrash(ids, maps.libraryIdByCard), formatTrashToast, (affected) =>
-      undoTrash(affected, libraryMapsFromCards(cardsById, affected).libraryIdByCard)
-    );
-  }, [runBulk, scope.kind, cardsById]);
+    requestDeletion([...selectedIdsRef.current], !getAppPreferencesSync().deleteCardsUseTrash);
+  }, [requestDeletion, scope.kind]);
 
   const onRestore = useCallback(() => {
     const ids = [...selectedIdsRef.current];
@@ -205,13 +220,8 @@ export function useGalleryMultiSelect({
   }, [runBulk, cardsById]);
 
   const onPermanentDelete = useCallback(() => {
-    const ids = [...selectedIdsRef.current];
-    const maps = libraryMapsFromCards(cardsById, ids);
-    void runBulk(
-      () => bulkPermanentDelete(ids, maps.libraryIdByCard),
-      formatPermanentDeleteToast
-    );
-  }, [runBulk, cardsById]);
+    requestDeletion([...selectedIdsRef.current], true);
+  }, [requestDeletion]);
 
   const onCollectionAction = useCallback(() => {
     if (scope.kind === 'collection') {
@@ -234,12 +244,7 @@ export function useGalleryMultiSelect({
   const bulkHandlers = useMemo(
     () => ({
       onBulkSendToTrash: async (cardIds: string[]) => {
-        const maps = libraryMapsFromCards(cardsById, cardIds);
-        await runBulk(
-          () => bulkSendToTrash(cardIds, maps.libraryIdByCard),
-          formatTrashToast,
-          (affected) => undoTrash(affected, libraryMapsFromCards(cardsById, affected).libraryIdByCard)
-        );
+        requestDeletion(cardIds, !getAppPreferencesSync().deleteCardsUseTrash);
       },
       onBulkRestore: async (cardIds: string[]) => {
         const maps = libraryMapsFromCards(cardsById, cardIds);
@@ -250,11 +255,7 @@ export function useGalleryMultiSelect({
         );
       },
       onBulkPermanentDelete: async (cardIds: string[]) => {
-        const maps = libraryMapsFromCards(cardsById, cardIds);
-        await runBulk(
-          () => bulkPermanentDelete(cardIds, maps.libraryIdByCard),
-          formatPermanentDeleteToast
-        );
+        requestDeletion(cardIds, true);
       },
       onBulkToggleMoodboard: async (cardIds: string[]) => {
         const allInMoodboard =
@@ -287,7 +288,7 @@ export function useGalleryMultiSelect({
         );
       }
     }),
-    [moodboardCardIds, runBulk, scope.kind, cardsById]
+    [moodboardCardIds, runBulk, scope.kind, cardsById, requestDeletion]
   );
 
   // Колбэки карточек держим со стабильной ссылкой: иначе memo плиток не работает
@@ -437,6 +438,8 @@ export function useGalleryMultiSelect({
 
   const isMoodboardScope = scope.kind === 'moodboard-cards';
   const selectionBar = enabled ? (
+    <>
+    {pendingDeletion && <ConfirmPermanentDeleteCardModal permanent={pendingDeletion.permanent} onClose={() => setPendingDeletion(null)} onConfirm={() => executeDeletion(pendingDeletion.ids, pendingDeletion.permanent)} />}
     <GallerySelectionBar
       selectedCount={selection.selectedCount}
       variant={barVariant}
@@ -449,6 +452,7 @@ export function useGalleryMultiSelect({
       onPermanentDelete={scope.kind === 'trash' ? onPermanentDelete : undefined}
       onClear={selection.clearSelection}
     />
+    </>
   ) : null;
 
   const collectionsModal =

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   collectDetailPrefetchCardIds,
   resolveCardFeedNeighbors,
+  resolveCardAfterDeletion,
   shouldShowDetailNavButtons
 } from './cardFeedNeighbors';
 
@@ -45,5 +46,15 @@ describe('collectDetailPrefetchCardIds', () => {
       'a',
       'c'
     ]);
+  });
+});
+
+
+describe('resolveCardAfterDeletion', () => {
+  it('prefers the next card, falls back to the previous one, and closes when alone', () => {
+    expect(resolveCardAfterDeletion({ prev: 'a', next: 'c' })).toBe('c');
+    expect(resolveCardAfterDeletion({ prev: 'a', next: null })).toBe('a');
+    expect(resolveCardAfterDeletion({ prev: null, next: null })).toBeNull();
+    expect(resolveCardAfterDeletion()).toBeNull();
   });
 });

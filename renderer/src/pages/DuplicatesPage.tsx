@@ -1,3 +1,6 @@
+import { getAppPreferencesSync } from '../services/appPreferencesRuntime';
+import { permanentDeleteCard } from '../services/db';
+import ConfirmPermanentDeleteCardModal from '../components/gallery/ConfirmPermanentDeleteCardModal';
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import DuplicatesReadyState from '../components/duplicates/DuplicatesReadyState';
@@ -93,7 +96,7 @@ export default function DuplicatesPage() {
   const [urlA, setUrlA] = useState<string | null>(null);
   const [urlB, setUrlB] = useState<string | null>(null);
   const [selectedLibraryIds, setSelectedLibraryIds] = useState<string[]>([]);
-  const [pendingDelete, setPendingDelete] = useState<{ side: 'a' | 'b' } | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<{ side: 'a' | 'b'; permanent: boolean } | null>(null);
 
   const thumbGeneration = useRef(0);
   const alertHandledRef = useRef(false);
@@ -371,7 +374,7 @@ export default function DuplicatesPage() {
       await window.arc?.duplicateSessionSkipPair?.(skipPayload(currentPair));
     });
 
-  const handleDelete = (side: 'a' | 'b') =>
+  const handleDelete = (side: 'a' | 'b', permanent: boolean) =>
     currentPair &&
     resolvePair('replaced', async () => {
       const cardId = side === 'a' ? currentPair.cardIdA : currentPair.cardIdB;
@@ -380,7 +383,9 @@ export default function DuplicatesPage() {
         kind: 'duplicate-delete-card',
         binding: `${libraryId ?? ''}:${cardId}`
       });
-      if (window.arc?.duplicateSoftDeleteCard) {
+      if (permanent) {
+        await permanentDeleteCard(cardId, undefined, libraryId);
+      } else if (window.arc?.duplicateSoftDeleteCard) {
         await window.arc.duplicateSoftDeleteCard({ cardId, libraryId, confirmToken: token });
       }
       await window.arc?.duplicateSessionSkipPair?.(skipPayload(currentPair));
@@ -516,8 +521,8 @@ export default function DuplicatesPage() {
             onGoToLibrary={() => navigate('/gallery')}
             onNotDuplicate={() => void handleNotDuplicate()}
             onSkip={() => void handleSkip()}
-            onDeleteA={() => setPendingDelete({ side: 'a' })}
-            onDeleteB={() => setPendingDelete({ side: 'b' })}
+            onDeleteA={() => { const prefs = getAppPreferencesSync(); if (prefs.confirmCardDeletion) setPendingDelete({ side: 'a', permanent: !prefs.deleteCardsUseTrash }); else void handleDelete('a', !prefs.deleteCardsUseTrash); }}
+            onDeleteB={() => { const prefs = getAppPreferencesSync(); if (prefs.confirmCardDeletion) setPendingDelete({ side: 'b', permanent: !prefs.deleteCardsUseTrash }); else void handleDelete('b', !prefs.deleteCardsUseTrash); }}
             onMergeA={() => currentPair && void handleMerge(currentPair.cardIdA, currentPair.cardIdB)}
             onMergeB={() => currentPair && void handleMerge(currentPair.cardIdB, currentPair.cardIdA)}
           />
@@ -525,11 +530,18 @@ export default function DuplicatesPage() {
       ) : null}
 
       {pendingDelete && currentPair ? (
-        <ConfirmDuplicateTrashModal
-          libraryName={pendingLibraryName}
-          onClose={() => setPendingDelete(null)}
-          onConfirm={() => handleDelete(pendingDelete.side) ?? Promise.resolve()}
-        />
+        pendingDelete.permanent ? (
+          <ConfirmPermanentDeleteCardModal
+            onClose={() => setPendingDelete(null)}
+            onConfirm={() => handleDelete(pendingDelete.side, true) ?? Promise.resolve()}
+          />
+        ) : (
+          <ConfirmDuplicateTrashModal
+            libraryName={pendingLibraryName}
+            onClose={() => setPendingDelete(null)}
+            onConfirm={() => handleDelete(pendingDelete.side, false) ?? Promise.resolve()}
+          />
+        )
       ) : null}
     </div>
   );
