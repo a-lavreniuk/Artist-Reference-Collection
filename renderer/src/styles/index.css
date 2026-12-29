@@ -7490,6 +7490,10 @@ html[data-theme="light"] .arc-settings-ai-model-card__actions .btn-group-ds .btn
   width: 100%;
 }
 
+.arc-settings-ai-panel > .arc-settings-ai-slider-col + .arc-settings-ai-slider-col {
+  margin-top: var(--s-4);
+}
+
 .arc-settings-ai-slider-col__hint {
   margin: 0;
   color: var(--text-elev-primary);
@@ -7590,10 +7594,15 @@ html[data-theme="light"] .arc-settings-ai-model-card__actions .btn-group-ds .btn
 .arc-auto-import-settings {
   display: flex;
   flex-direction: column;
+}
+
+.arc-auto-import-settings__header {
+  display: flex;
+  flex-direction: column;
   gap: var(--s-4);
 }
 
-.arc-auto-import-settings > .arc-info-card-list {
+.arc-auto-import-settings .arc-info-card-list {
   gap: var(--s-3);
 }
 

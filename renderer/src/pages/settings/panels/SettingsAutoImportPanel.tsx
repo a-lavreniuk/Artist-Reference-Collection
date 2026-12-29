@@ -334,26 +334,31 @@ function AutoImportSettings({ snapshot }: { snapshot: AutoImportSnapshot }) {
   }
 
   return (
-    <div ref={rootRef} className="arc-auto-import-settings">
-      <div className="arc-settings-desc-block">
-        <p className="text-m arc-settings-desc-block__text">ARC отслеживает выбранные папки на диске и предлагает добавить найденные файлы. Для каждой папки можно настроить метки, коллекции и действие с исходниками.</p>
-        <SettingsToggleRow label="Включить автоимпорт" pressed={snapshot.enabled} disabled={busy}
-          onPressedChange={(enabled) => {
-            if (!enabled) setDraft(null);
-            void run({ type: 'enable', enabled });
-          }} />
+    <div ref={rootRef} className="arc-settings-main__scroll arc-settings-shortcuts-panel arc-auto-import-settings arc-ui-kit-scope is-prefs-ready" data-btn-size="m">
+      <div className="arc-settings-shortcuts-panel__sticky">
+        <div className="arc-settings-shortcuts-panel__sticky-inner arc-auto-import-settings__header">
+          <div className="arc-settings-desc-block">
+            <p className="text-m arc-settings-desc-block__text">ARC отслеживает выбранные папки на диске и предлагает добавить найденные файлы. Для каждой папки можно настроить метки, коллекции и действие с исходниками.</p>
+            <SettingsToggleRow label="Включить автоимпорт" pressed={snapshot.enabled} disabled={busy}
+              onPressedChange={(enabled) => {
+                if (!enabled) setDraft(null);
+                void run({ type: 'enable', enabled });
+              }} />
+          </div>
+          {(snapshot.enabled || snapshot.errorCount > 0) && <div className="arc-settings-action-row">
+            {snapshot.enabled && <Button variant="brand" disabled={busy} onClick={() => {
+              setError(''); setDraft({ path: '', name: '', enabled: true, sourceAction: 'ask', tagIds: [], collectionIds: [] });
+            }}>Добавить папку</Button>}
+            {snapshot.errorCount > 0 && <div className="arc-auto-import-journal-action">
+              <Button variant="outline" disabled={busy} onClick={() => {
+                setError(''); setJournal({});
+              }}>Журнал ошибок</Button>
+            </div>}
+          </div>}
+          {error && !draft && !journal && <p className="text-s arc-auto-import-error" role="alert">{error}</p>}
+        </div>
+        <hr className="arc-settings-shortcuts-panel__sticky-separator" role="separator" />
       </div>
-      {(snapshot.enabled || snapshot.errorCount > 0) && <div className="arc-settings-action-row">
-        {snapshot.enabled && <Button variant="brand" disabled={busy} onClick={() => {
-          setError(''); setDraft({ path: '', name: '', enabled: true, sourceAction: 'ask', tagIds: [], collectionIds: [] });
-        }}>Добавить папку</Button>}
-        {snapshot.errorCount > 0 && <div className="arc-auto-import-journal-action">
-          <Button variant="outline" disabled={busy} onClick={() => {
-            setError(''); setJournal({});
-          }}>Журнал ошибок</Button>
-        </div>}
-      </div>}
-      {error && !draft && !journal && <p className="text-s arc-auto-import-error" role="alert">{error}</p>}
       {journal && <AutoImportErrorLog snapshot={snapshot} folderId={journal.folderId} busy={busy} actionError={error}
         onClose={() => { setJournal(null); setError(''); }} run={(action) => void run(action)}
         onEdit={(id) => {
@@ -365,11 +370,13 @@ function AutoImportSettings({ snapshot }: { snapshot: AutoImportSnapshot }) {
         onClose={() => { setDraft(null); setError(''); }} onSave={() => void run({ type: 'save-folder', folder: draft })
           .then((ok) => { if (ok) setDraft(null); })}
         pickFolder={() => void pickFolder()} busy={busy} error={error} tags={tags} collections={collections} />}
-      {folders.length > 0 && <div className="arc-info-card-list" role="list">
-        {folders.map((folder) => <FolderCard key={folder.id} folder={folder} tags={tags} collections={collections}
-          enabled={snapshot.enabled} busy={busy} run={(action) => void run(action)}
-          onErrors={() => { setError(''); setJournal({ folderId: folder.id }); }}
-          onEdit={() => { setError(''); setDraft({ ...folder, name: folder.name || nameFromPath(folder.path) }); }} />)}
+      {folders.length > 0 && <div className="arc-settings-shortcuts-panel__list">
+        <div className="arc-info-card-list" role="list">
+          {folders.map((folder) => <FolderCard key={folder.id} folder={folder} tags={tags} collections={collections}
+            enabled={snapshot.enabled} busy={busy} run={(action) => void run(action)}
+            onErrors={() => { setError(''); setJournal({ folderId: folder.id }); }}
+            onEdit={() => { setError(''); setDraft({ ...folder, name: folder.name || nameFromPath(folder.path) }); }} />)}
+        </div>
       </div>}
     </div>
   );
@@ -378,11 +385,12 @@ function AutoImportSettings({ snapshot }: { snapshot: AutoImportSnapshot }) {
 export default function SettingsAutoImportPanel() {
   const snapshot = useAutoImportSnapshot();
   const { activeLibrary } = useLibraries();
+  if (snapshot && snapshot.libraryId === activeLibrary?.id) {
+    return <AutoImportSettings key={snapshot.libraryId} snapshot={snapshot} />;
+  }
   return <div className="arc-settings-main__scroll">
-    <div className={`arc-settings-main__content arc-ui-kit-scope${snapshot ? ' is-prefs-ready' : ''}`} data-btn-size="m">
-      {snapshot && snapshot.libraryId === activeLibrary?.id
-        ? <AutoImportSettings key={snapshot.libraryId} snapshot={snapshot} />
-        : <SettingsToggleRow label="Включить автоимпорт" pressed={false} disabled />}
+    <div className="arc-settings-main__content arc-ui-kit-scope" data-btn-size="m">
+      <SettingsToggleRow label="Включить автоимпорт" pressed={false} disabled />
     </div>
   </div>;
 }

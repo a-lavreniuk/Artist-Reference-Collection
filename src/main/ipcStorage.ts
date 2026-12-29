@@ -1,3 +1,4 @@
+import { MAX_LIST_CARDS_SYNC_LIMIT, sanitizeListCardsParams } from './storage/listCardsParams';
 import { BrowserWindow, clipboard, ipcMain, nativeImage } from 'electron';
 import path from 'path';
 import { readdir, stat, unlink } from 'fs/promises';
@@ -115,37 +116,8 @@ import {
   type LibraryTrashSource
 } from './storage/sharedTrash';
 
-const MAX_LIST_CARDS_SYNC_LIMIT = 500;
 const MAX_LIST_CARD_IDS_LIMIT = 10_000;
 const MAX_LIST_CARD_IDS_AROUND_RADIUS = 64;
-
-function sanitizeListCardsParams(params: unknown, maxLimit = MAX_LIST_CARDS_SYNC_LIMIT): ListCardsParams {
-  const p = params && typeof params === 'object' ? (params as Record<string, unknown>) : {};
-  const offset = typeof p.offset === 'number' && p.offset >= 0 ? Math.floor(p.offset) : 0;
-  const rawLimit = typeof p.limit === 'number' && p.limit > 0 ? Math.floor(p.limit) : 50;
-  const limit = Math.min(rawLimit, maxLimit);
-  const libraryScope: LibraryScope =
-    p.libraryScope === 'untagged' || p.libraryScope === 'trash' ? p.libraryScope : 'all';
-  return {
-    offset,
-    limit,
-    libraryScope,
-    selectedTagIds: Array.isArray(p.selectedTagIds)
-      ? p.selectedTagIds.filter((x): x is string => typeof x === 'string')
-      : undefined,
-    cardIdExact: typeof p.cardIdExact === 'string' ? p.cardIdExact : null,
-    collectionId: typeof p.collectionId === 'string' ? p.collectionId : null,
-    moodboardCardIds: Array.isArray(p.moodboardCardIds)
-      ? p.moodboardCardIds.filter((x): x is string => typeof x === 'string')
-      : null,
-    advancedFilters:
-      p.advancedFilters && typeof p.advancedFilters === 'object'
-        ? (p.advancedFilters as ListCardsParams['advancedFilters'])
-        : undefined,
-    sort:
-      p.sort && typeof p.sort === 'object' ? (p.sort as ListCardsParams['sort']) : undefined
-  };
-}
 
 function sanitizeListCardIdsAround(params: unknown): { aroundCardId: string | null; radius: number } {
   const p = params && typeof params === 'object' ? (params as Record<string, unknown>) : {};
@@ -670,6 +642,7 @@ export function registerStorageIpc(
     const p = raw as {
       cardId: string;
       patch: {
+        automaticTags?: boolean;
         tagIds?: string[];
         collectionIds?: string[];
         description?: string;
@@ -685,7 +658,7 @@ export function registerStorageIpc(
       customFields:
         p.patch.customFields !== undefined ? sanitizeCustomFieldsMap(p.patch.customFields) : undefined,
       annotations: p.patch.annotations !== undefined ? sanitizeCardAnnotations(p.patch.annotations) : undefined
-    });
+    }, p.patch.automaticTags === true ? 'automatic' : 'manual');
   });
 
   ipcMain.handle('arc:storage-wipe-custom-field', async (_e, fieldId: unknown) => {

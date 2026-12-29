@@ -153,7 +153,7 @@ function normalizePatch(patch: Partial<AppPreferencesV1>, current: AppPreference
   }
   if ('aiSearchModelId' in patch) {
     if (
-      patch.aiSearchModelId === 'clip-vit-base-patch32' ||
+      patch.aiSearchModelId === 'siglip2-base-patch16-224' ||
       patch.aiSearchModelId === 'qwen3-vl-embedding-2b' ||
       patch.aiSearchModelId === 'qwen3-vl-embedding-8b'
     ) {
@@ -166,7 +166,7 @@ function normalizePatch(patch: Partial<AppPreferencesV1>, current: AppPreference
   if ('aiModelTier' in patch) {
     if (patch.aiModelTier === 'light') {
       next.aiModelTier = 'light';
-      next.aiSearchModelId = 'clip-vit-base-patch32';
+      next.aiSearchModelId = 'siglip2-base-patch16-224';
     } else if (patch.aiModelTier === 'heavy') {
       next.aiModelTier = 'heavy';
     } else if (patch.aiModelTier === 'medium') {
@@ -190,6 +190,11 @@ function normalizePatch(patch: Partial<AppPreferencesV1>, current: AppPreference
   if ('aiSearchStrictness' in patch && typeof patch.aiSearchStrictness === 'number') {
     next.aiSearchStrictness = Math.max(0, Math.min(100, Math.round(patch.aiSearchStrictness / 5) * 5));
   }
+  if ('aiRerankerEnabled' in patch && typeof patch.aiRerankerEnabled === 'boolean') {
+    next.aiRerankerEnabled = patch.aiRerankerEnabled;
+  }
+  if (typeof patch.aiAutoTagQwen === 'boolean') next.aiAutoTagQwen = patch.aiAutoTagQwen;
+  if (typeof patch.aiAutoTagWd === 'boolean') next.aiAutoTagWd = patch.aiAutoTagWd;
   if ('aiAutoTagEnabled' in patch && typeof patch.aiAutoTagEnabled === 'boolean') {
     next.aiAutoTagEnabled = patch.aiAutoTagEnabled;
   }
@@ -201,6 +206,9 @@ function normalizePatch(patch: Partial<AppPreferencesV1>, current: AppPreference
   }
   if ('aiAutoTagVolume' in patch && typeof patch.aiAutoTagVolume === 'number') {
     next.aiAutoTagVolume = Math.max(0, Math.min(100, Math.round(patch.aiAutoTagVolume / 5) * 5));
+  }
+  if ('aiAutoTagPrecision' in patch && typeof patch.aiAutoTagPrecision === 'number') {
+    next.aiAutoTagPrecision = Math.max(0, Math.min(100, Math.round(patch.aiAutoTagPrecision / 5) * 5));
   }
   if ('aiAutoTagCatalogMode' in patch) {
     next.aiAutoTagCatalogMode = patch.aiAutoTagCatalogMode === 'reuse_create' ? 'reuse_create' : 'reuse';
@@ -362,7 +370,7 @@ function applyPatchLocal(current: AppPreferencesV1, patch: Partial<AppPreference
   }
   if ('aiSearchModelId' in patch) {
     if (
-      patch.aiSearchModelId === 'clip-vit-base-patch32' ||
+      patch.aiSearchModelId === 'siglip2-base-patch16-224' ||
       patch.aiSearchModelId === 'qwen3-vl-embedding-2b' ||
       patch.aiSearchModelId === 'qwen3-vl-embedding-8b'
     ) {
@@ -375,7 +383,7 @@ function applyPatchLocal(current: AppPreferencesV1, patch: Partial<AppPreference
   if ('aiModelTier' in patch) {
     if (patch.aiModelTier === 'light') {
       next.aiModelTier = 'light';
-      next.aiSearchModelId = 'clip-vit-base-patch32';
+      next.aiSearchModelId = 'siglip2-base-patch16-224';
     } else if (patch.aiModelTier === 'heavy') {
       next.aiModelTier = 'heavy';
     } else if (patch.aiModelTier === 'medium') {
@@ -399,6 +407,11 @@ function applyPatchLocal(current: AppPreferencesV1, patch: Partial<AppPreference
   if ('aiSearchStrictness' in patch && typeof patch.aiSearchStrictness === 'number') {
     next.aiSearchStrictness = Math.max(0, Math.min(100, Math.round(patch.aiSearchStrictness / 5) * 5));
   }
+  if ('aiRerankerEnabled' in patch && typeof patch.aiRerankerEnabled === 'boolean') {
+    next.aiRerankerEnabled = patch.aiRerankerEnabled;
+  }
+  if (typeof patch.aiAutoTagQwen === 'boolean') next.aiAutoTagQwen = patch.aiAutoTagQwen;
+  if (typeof patch.aiAutoTagWd === 'boolean') next.aiAutoTagWd = patch.aiAutoTagWd;
   if ('aiAutoTagEnabled' in patch && typeof patch.aiAutoTagEnabled === 'boolean') {
     next.aiAutoTagEnabled = patch.aiAutoTagEnabled;
   }
@@ -410,6 +423,9 @@ function applyPatchLocal(current: AppPreferencesV1, patch: Partial<AppPreference
   }
   if ('aiAutoTagVolume' in patch && typeof patch.aiAutoTagVolume === 'number') {
     next.aiAutoTagVolume = Math.max(0, Math.min(100, Math.round(patch.aiAutoTagVolume / 5) * 5));
+  }
+  if ('aiAutoTagPrecision' in patch && typeof patch.aiAutoTagPrecision === 'number') {
+    next.aiAutoTagPrecision = Math.max(0, Math.min(100, Math.round(patch.aiAutoTagPrecision / 5) * 5));
   }
   if ('aiAutoTagCatalogMode' in patch) {
     next.aiAutoTagCatalogMode = patch.aiAutoTagCatalogMode === 'reuse_create' ? 'reuse_create' : 'reuse';

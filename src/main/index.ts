@@ -289,7 +289,7 @@ app.whenReady().then(async () => {
   setLoadingSplashMilestone(35, 'Загрузка интерфейса…');
   const prefs = await readAppPreferences();
   restartAutoImportWatcher();
-  if (prefs.aiSemanticSearchEnabled) scheduleIdleIndexing();
+  if (prefs.aiSemanticSearchEnabled || prefs.aiSearchEnabled) scheduleIdleIndexing();
   const needsSetup = needsOnboardingSetup(readLibraryRootSync(), prefs.onboardingSetupCompleted);
   const mainWin = createWindow(needsSetup);
   mainWin.webContents.once('did-finish-load', () => {

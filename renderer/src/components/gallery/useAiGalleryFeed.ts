@@ -5,7 +5,10 @@ import type { CardRecord } from '../../services/db';
 import type { GallerySortState } from './galleryFilterTypes';
 import { usePaginatedRemoteFeed } from './usePaginatedRemoteFeed';
 
+import type { GalleryFeedQuery } from './galleryQuery';
+
 export type AiGalleryFeedOptions = {
+  feedQuery?: GalleryFeedQuery;
   scopeCardIds?: ReadonlySet<string> | null;
   collectionId?: string | null;
   moodboardCardIds?: string[] | null;
@@ -21,18 +24,19 @@ export function useAiGalleryFeed(
   const scopeCardIds = options?.scopeCardIds ?? null;
   const collectionId = options?.collectionId ?? null;
   const moodboardCardIds = options?.moodboardCardIds ?? null;
-  const serverScoped = Boolean(collectionId) || Array.isArray(moodboardCardIds);
+  const filters = options?.feedQuery;
   const [aiErrorOverride, setAiErrorOverride] = useState<string | null>(null);
 
   const requestBase = useMemo(
     () => ({
+      ...filters,
       query,
       collectionId,
       moodboardCardIds,
       sort,
-      scopeCardIds: serverScoped ? undefined : scopeCardIds ? [...scopeCardIds] : undefined
+      scopeCardIds: scopeCardIds ? [...scopeCardIds] : undefined
     }),
-    [collectionId, moodboardCardIds, query, scopeCardIds, serverScoped, sort]
+    [collectionId, moodboardCardIds, query, scopeCardIds, filters, sort]
   );
 
   const resetKey = useMemo(() => JSON.stringify(requestBase), [requestBase]);
@@ -48,12 +52,12 @@ export function useAiGalleryFeed(
       setAiErrorOverride(null);
       const raw = await arc.aiSearchCards({ ...requestBase, offset, limit });
       let rows = Array.isArray(raw) ? (raw as Array<CardRecord & { aiScore?: number }>) : [];
-      if (!serverScoped && scopeCardIds && scopeCardIds.size > 0) {
+      if (scopeCardIds) {
         rows = rows.filter((row) => scopeCardIds.has(row.id));
       }
       return rows;
     },
-    [query, requestBase, scopeCardIds, serverScoped]
+    [query, requestBase, scopeCardIds]
   );
 
   const feed = usePaginatedRemoteFeed({

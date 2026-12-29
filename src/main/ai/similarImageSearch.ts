@@ -3,8 +3,7 @@ import path from 'path';
 import sharp from 'sharp';
 import { app } from 'electron';
 import { readAppPreferences } from '../appPreferences';
-import { ensureLightClipForHybrid } from './aiEmbeddingService';
-import { embedImageInWorker, initAiWorker, getModelsDir } from './aiWorkerBridge';
+import { embedSearchImage } from './aiEmbeddingService';
 import { vectorFromNumbers } from './semanticSearch';
 import { searchByVisualEmbedding } from './visualSearch';
 import { sanitizeSearchModelId } from './modelManager';
@@ -192,22 +191,9 @@ async function searchCardsBySimilarImageAll(
   const crop = normalizeCrop(params.crop);
   const croppedPath = await writeCroppedTemp(sourceAbs, crop);
   try {
-    const modelsDir = getModelsDir();
     const prefs = await readAppPreferences();
     const searchModelId = sanitizeSearchModelId(params.modelId ?? prefs.aiSearchModelId);
-    let vector: number[];
-    if (searchModelId === 'clip-vit-base-patch32') {
-      const lightId = await ensureLightClipForHybrid();
-      await initAiWorker('search-clip', modelsDir, {
-        threads: prefs.aiThreads,
-        gpuLayers: prefs.aiGpuLayers,
-        maxRamMb: prefs.aiMaxRamMb
-      });
-      vector = await embedImageInWorker(croppedPath, lightId);
-    } else {
-      const { embedSearchImage } = await import('./aiEmbeddingService');
-      vector = await embedSearchImage(searchModelId, croppedPath);
-    }
+    const vector = await embedSearchImage(searchModelId, croppedPath);
     const hits = searchByVisualEmbedding(vectorFromNumbers(vector), searchModelId, {
       tier: isQwenSearchModelId(searchModelId) ? 'heavy' : 'light',
       strictness: params.strictness,

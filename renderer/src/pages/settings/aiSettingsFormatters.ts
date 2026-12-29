@@ -8,7 +8,7 @@ export const AUTO_TAG_INTRO_TEXT =
 
 /** Текст карточки модели автотегов: только про метки, без размера и без связи с поиском. */
 export const AUTO_TAG_MODEL_DESCRIPTION =
-  'Анализирует изображение или кадры видео и предлагает метки из каталога. При необходимости создаёт новые метки.';
+  'Анализирует изображения и видео, предлагает подходящие метки. Все необходимые компоненты устанавливаются вместе.';
 
 export function formatRamGb(mb: number): string {
   if (mb >= 1024) {
@@ -65,7 +65,7 @@ export function modelCardTitle(card: AiModelCardInfo): string {
 export function searchModelChipLabel(modelId: string): string {
   if (modelId === 'qwen3-vl-embedding-2b') return 'Qwen3-VL-Embedding 2B';
   if (modelId === 'qwen3-vl-embedding-8b') return 'Qwen3-VL-Embedding 8B';
-  return 'CLIP ViT-B/32';
+  return 'SigLIP 2 Base/16';
 }
 
 /** Причина недоступности: GPU → VRAM → RAM (как пороги в hardware.ts). */
@@ -74,7 +74,7 @@ export function searchModelUnavailableReason(
   hardware: AiHardwareInfo
 ): string | null {
   if (card.supported) return null;
-  if (card.modelId === 'clip-vit-base-patch32') return null;
+  if (card.modelId === 'siglip2-base-patch16-224') return null;
 
   const needRam = card.modelId === 'qwen3-vl-embedding-8b' ? 12288 : 8192;
   const needVram = card.modelId === 'qwen3-vl-embedding-8b' ? 10000 : 4000;
@@ -99,9 +99,7 @@ export function strictnessHint(value: number): string {
 }
 
 export function autoTagVolumeHint(value: number): string {
-  if (value <= 33) return 'Меньше меток, чаще совпадение с уже существующими';
-  if (value <= 66) return 'Баланс числа меток и точности сопоставления';
-  return 'Больше предложений, порог совпадения ниже';
+  return 'До ' + (value <= 33 ? 5 : value <= 66 ? 10 : 16) + ' меток на карточку';
 }
 
 export { captionLengthHint, captionLengthLabel } from './joyCaptionSettingsCopy';

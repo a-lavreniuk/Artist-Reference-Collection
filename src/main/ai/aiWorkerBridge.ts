@@ -110,7 +110,7 @@ function sendRequest(msg: WorkerRequest, filter?: (response: WorkerResponse) => 
     const timer = setTimeout(() => {
       pending.delete(id);
       reject(new Error('AI worker timeout'));
-    }, 120_000);
+    }, msg.type === 'embed-tag' ? 600_000 : 120_000);
 
     pending.set(id, {
       resolve: (value) => {
@@ -213,6 +213,17 @@ export async function embedImageInWorker(imagePath: string, modelId: string): Pr
   return res.vector;
 }
 
+export async function embedTagInWorker(text: string): Promise<number[]> {
+  const id = ++requestSeq;
+  const res = await sendRequest(
+    { type: 'embed-tag', id, text, modelsDir: getModelsDir() },
+    (m) => (m.type === 'tag-vector' || m.type === 'tag-error') && m.id === id
+  );
+  if (res.type === 'tag-error') throw new Error(res.message);
+  if (res.type !== 'tag-vector') throw new Error('Invalid E5 response');
+  return res.vector;
+}
+
 export async function embedTextInWorker(text: string, modelId: string): Promise<number[]> {
   const res = await sendRequest(
     { type: 'embed-text', text, modelId },
@@ -229,7 +240,7 @@ export async function testModelInWorker(
   resources: AiResourceSettings
 ): Promise<{ ok: boolean; message: string; vectorDim?: number }> {
   const child = ensureAiWorker();
-  const timeoutMs = role === 'search-clip' ? 180_000 : 600_000;
+  const timeoutMs = role === 'search-siglip2' ? 180_000 : 600_000;
 
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {

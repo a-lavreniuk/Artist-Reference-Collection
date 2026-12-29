@@ -8,7 +8,7 @@ import { upsertCardAiCaption } from '../storage/cardAiCaption';
 import { upsertCardAiCaptionFts } from '../storage/cardFts';
 import { notifyRendererExtensionImport } from '../importApi/notifyRenderer';
 import { isModelInstalled } from './modelManager';
-import { generateJoyCaption } from './joyCaption';
+import { generateQwenCaption } from './qwenCaption';
 import { buildIndexCaptionPrompt } from './joyCaptionPrompt';
 import { isQwenSearchModel } from './aiEmbeddingService';
 import { resolveVisionFrames } from './visionFrames';
@@ -60,7 +60,7 @@ export async function generateAndStoreVideoAiCaption(
   if (!(await isModelInstalled(userData, 'caption'))) {
     return {
       ok: false,
-      error: 'Нужна модель автотегов (JoyCaption). Установите её в Настройки → Автотеги.'
+      error: 'Нужна модель Qwen3-VL-4B-Instruct. Установите её в Настройки → Автотеги.'
     };
   }
 
@@ -90,7 +90,7 @@ export async function generateAndStoreVideoAiCaption(
   try {
     for (const framePath of vision.framePaths) {
       try {
-        const caption = await generateJoyCaption(userData, framePath, resources, undefined, prompt);
+        const caption = await generateQwenCaption(userData, framePath, resources, undefined, prompt);
         if (caption.trim()) perFrame.push(caption.trim());
       } catch (err) {
         const raw = err instanceof Error ? err.message : String(err);
@@ -129,7 +129,7 @@ export async function applyVideoCaptionsAfterImport(cardIds: string[]): Promise<
   const searchOn = prefs.aiSearchEnabled || prefs.aiSemanticSearchEnabled;
   const qwenHybrid = searchOn && isQwenSearchModel(prefs.aiSearchModelId);
   const userRequested =
-    prefs.aiAutoTagEnabled && prefs.aiAutoTagModelInstalled && prefs.aiVideoCaptionOnImport;
+    prefs.aiAutoTagEnabled && prefs.aiAutoTagModelInstalled && prefs.aiAutoTagOnImport;
   if (!qwenHybrid && !userRequested) return 0;
   if (!(await isModelInstalled(app.getPath('userData'), 'caption'))) return 0;
 

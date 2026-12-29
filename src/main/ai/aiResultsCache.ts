@@ -26,7 +26,8 @@ export async function getOrBuildAiResultsPage(
   limit: number,
   buildAll: () => Promise<unknown[]>
 ): Promise<unknown[]> {
-  let entry = cache.get(key);
+  // Re-evaluate mutable names, labels and ratings for each new search.
+  let entry = offset === 0 ? undefined : cache.get(key);
   if (!entry) {
     entry = { cards: await buildAll(), at: Date.now() };
     while (cache.size >= MAX) {

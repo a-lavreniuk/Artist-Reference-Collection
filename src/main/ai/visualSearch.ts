@@ -3,16 +3,12 @@ import { applyRatingBoostAfterCutoff, applySearchCutoff, type SearchCutoffOption
 import {
   cosineSimilarity,
   listEmbeddingsForModel,
-  listHybridEmbeddingsForModel,
-  listLegacyHeavyEmbeddings
+  listHybridEmbeddingsForModel
 } from '../storage/cardEmbeddings';
+import { siglipImageScore } from './queryRanking';
 import { getLibraryDb } from '../storage/db';
 
-/**
- * Visual (image-query) search across hybrid visual vectors and simple embeddings
- * for the same modelId. Qwen without captions stores simple rows; with captions —
- * hybrid rows. Checking both avoids empty results after the dual-index change.
- */
+/** Qwen requires the current hybrid index. SigLIP 2 stores simple rows. */
 export function searchByVisualEmbedding(
   queryVector: Float32Array,
   modelId: string,
@@ -25,16 +21,14 @@ export function searchByVisualEmbedding(
   const strictness = options?.strictness ?? 50;
   const scored = new Map<string, number>();
 
-  for (const row of listHybridEmbeddingsForModel(db, modelId)) {
-    scored.set(row.cardId, cosineSimilarity(queryVector, row.visual));
-  }
-  for (const row of listLegacyHeavyEmbeddings(db, modelId)) {
-    if (scored.has(row.cardId)) continue;
-    scored.set(row.cardId, cosineSimilarity(queryVector, row.vector));
-  }
-  for (const row of listEmbeddingsForModel(db, modelId)) {
-    if (scored.has(row.cardId)) continue;
-    scored.set(row.cardId, cosineSimilarity(queryVector, row.vector));
+  if (modelId === 'siglip2-base-patch16-224') {
+    for (const row of listEmbeddingsForModel(db, modelId)) {
+      scored.set(row.cardId, siglipImageScore(cosineSimilarity(queryVector, row.vector)));
+    }
+  } else {
+    for (const row of listHybridEmbeddingsForModel(db, modelId)) {
+      scored.set(row.cardId, cosineSimilarity(queryVector, row.visual));
+    }
   }
 
   const allScored = [...scored.entries()]

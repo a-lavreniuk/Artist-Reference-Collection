@@ -131,7 +131,7 @@ export type AppPreferencesV1 = {
   aiSemanticSearchEnabled: boolean;
   /** Master toggle for semantic search (synced with aiSemanticSearchEnabled). */
   aiSearchEnabled: boolean;
-  aiSearchModelId: 'clip-vit-base-patch32' | 'qwen3-vl-embedding-2b' | 'qwen3-vl-embedding-8b';
+  aiSearchModelId: 'siglip2-base-patch16-224' | 'qwen3-vl-embedding-2b' | 'qwen3-vl-embedding-8b';
   aiCaptionEnabled: boolean;
   aiCaptionOnDemandMigrated: boolean;
   /** @deprecated Prefer aiSearchModelId + aiCaptionEnabled */
@@ -141,10 +141,14 @@ export type AppPreferencesV1 = {
   aiMaxRamMb: number;
   aiResourcePreset: number;
   aiSearchStrictness: number;
+  aiRerankerEnabled: boolean;
+  aiAutoTagQwen: boolean;
+  aiAutoTagWd: boolean;
   aiAutoTagEnabled: boolean;
   aiAutoTagModelInstalled: boolean;
   aiAutoTagProductV2: boolean;
   aiAutoTagVolume: number;
+  aiAutoTagPrecision: number;
   aiAutoTagCatalogMode: 'reuse' | 'reuse_create';
   aiAutoTagOnImport: boolean;
   aiVideoCaptionOnImport: boolean;
@@ -208,7 +212,7 @@ export function defaultAppPreferences(): AppPreferencesV1 {
     mcpToolsEnabled: defaultMcpToolsEnabled(),
     aiSemanticSearchEnabled: false,
     aiSearchEnabled: false,
-    aiSearchModelId: 'clip-vit-base-patch32',
+    aiSearchModelId: 'siglip2-base-patch16-224',
     aiCaptionEnabled: false,
     aiCaptionOnDemandMigrated: true,
     aiModelTier: 'light',
@@ -217,10 +221,14 @@ export function defaultAppPreferences(): AppPreferencesV1 {
     aiMaxRamMb: 4096,
     aiResourcePreset: 50,
     aiSearchStrictness: 50,
+    aiRerankerEnabled: false,
+    aiAutoTagQwen: false,
+    aiAutoTagWd: false,
     aiAutoTagEnabled: false,
     aiAutoTagModelInstalled: false,
     aiAutoTagProductV2: true,
     aiAutoTagVolume: 50,
+    aiAutoTagPrecision: 50,
     aiAutoTagCatalogMode: 'reuse',
     aiAutoTagOnImport: false,
     aiVideoCaptionOnImport: false,
@@ -382,13 +390,15 @@ export function coerceAppPreferences(raw: Partial<AppPreferencesV1> | null | und
     aiSearchModelId:
       raw.aiSearchModelId === 'qwen3-vl-embedding-2b' || raw.aiSearchModelId === 'qwen3-vl-embedding-8b'
         ? raw.aiSearchModelId
-        : 'clip-vit-base-patch32',
+        : 'siglip2-base-patch16-224',
     aiCaptionEnabled:
       typeof raw.aiCaptionEnabled === 'boolean' ? raw.aiCaptionEnabled : d.aiCaptionEnabled,
     aiCaptionOnDemandMigrated:
       typeof raw.aiCaptionOnDemandMigrated === 'boolean'
         ? raw.aiCaptionOnDemandMigrated
         : d.aiCaptionOnDemandMigrated,
+    aiRerankerEnabled:
+      typeof raw.aiRerankerEnabled === 'boolean' ? raw.aiRerankerEnabled : d.aiRerankerEnabled,
     aiAutoTagEnabled:
       typeof raw.aiAutoTagEnabled === 'boolean' ? raw.aiAutoTagEnabled : d.aiAutoTagEnabled,
     aiAutoTagModelInstalled:
@@ -400,6 +410,12 @@ export function coerceAppPreferences(raw: Partial<AppPreferencesV1> | null | und
       typeof raw.aiAutoTagVolume === 'number'
         ? Math.max(0, Math.min(100, Math.round(raw.aiAutoTagVolume / 5) * 5))
         : d.aiAutoTagVolume,
+    aiAutoTagQwen: raw.aiAutoTagQwen === true,
+    aiAutoTagWd: raw.aiAutoTagWd === true,
+    aiAutoTagPrecision:
+      typeof raw.aiAutoTagPrecision === 'number'
+        ? Math.max(0, Math.min(100, Math.round(raw.aiAutoTagPrecision / 5) * 5))
+        : d.aiAutoTagPrecision,
     aiAutoTagCatalogMode: raw.aiAutoTagCatalogMode === 'reuse_create' ? 'reuse_create' : 'reuse',
     aiAutoTagOnImport:
       typeof raw.aiAutoTagOnImport === 'boolean' ? raw.aiAutoTagOnImport : d.aiAutoTagOnImport,

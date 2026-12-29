@@ -8,13 +8,12 @@ import {
   countHybridEmbeddingsForModel,
   countIndexableImageCards,
   deleteEmbeddingsForModel,
-  getCardTagNames,
   listCardsMissingEmbedding,
   listCardsMissingHybridEmbedding,
   upsertCardEmbedding,
   upsertHybridCardEmbeddings
 } from '../storage/cardEmbeddings';
-import { getLibraryDb, openLibraryDb } from '../storage/db';
+import { getActiveLibraryRoot, getLibraryDb, openLibraryDb } from '../storage/db';
 import { ensureLibraryReady } from '../storage/libraryStorage';
 import { abortAiOp, beginAiOpAbort } from './aiOpAbort';
 import { shouldRegenerateSearchCaption } from './captionReuse';
@@ -23,6 +22,7 @@ import {
   captionForHeavyIndex,
   embedHeavyHybridForIndex,
   embedSearchImage,
+  embedSearchTexts,
   isQwenSearchModel
 } from './aiEmbeddingService';
 import { initAiWorker, getModelsDir } from './aiWorkerBridge';
@@ -40,6 +40,11 @@ import { upsertCardAiCaptionFts } from '../storage/cardFts';
 import { waitForNavigationIpc } from '../ipcNavigationPriority';
 import { logAiIndexer, logAiIndexerError, logAiIndexerWarn } from './aiIndexerLog';
 import { getCardAiCaption } from '../storage/cardAiCaption';
+import { analyzeArtCard, listMissingArtAnalysis, countCompletedArtAnalysis, countArtAnalysisStatuses, resetUnknownArtAnalysis } from './artAnalysis';
+import { enqueueAutoTag, completeAutoTag, getAutoTagGeneration, listPendingAutoTags, countPendingAutoTags } from './autoTagQueue';
+import { resolveQwenTags } from './qwenTags';
+import { waitForSearchActivity } from './searchActivity';
+import { ART_VECTOR_LAYERS, artVectorTexts, countArtVectorProgress, getCachedArtVector, listArtVectorCandidates, saveArtVectors } from './artVectorIndex';
 import {
   extractVisibleTextFromImage,
   mergeCaptionWithVisibleText
@@ -52,13 +57,14 @@ let currentCardProgress: number | null = null;
 let indexStage: IndexStatus['stage'] = null;
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
 let activeSearchModelId: SearchModelId | null = null;
-/** CLIP worker ready model id */
+/** SigLIP 2 worker ready model id */
 let workerReadyModelId: string | null = null;
 let lastError: string | null = null;
 let pendingCardIds: string[] = [];
 let loopPromise: Promise<void> | null = null;
 let lastBroadcastDone = 0;
 let lastBroadcastTotal = 0;
+let lastArtFailures = 0;
 
 const IDLE_DELAY_MS = 15_000;
 const BATCH_SIZE = 8;
@@ -155,6 +161,9 @@ async function openLibraryDbSafe(): Promise<{ root: string; db: NonNullable<Retu
 
 function requireLibraryDb(root: string): NonNullable<ReturnType<typeof getLibraryDb>> {
   const existing = getLibraryDb();
+  if (existing && getActiveLibraryRoot() !== path.resolve(root)) {
+    throw new Error('Библиотека изменилась во время фоновой обработки.');
+  }
   if (existing) {
     try {
       existing.prepare('SELECT 1 AS ok').get();
@@ -203,8 +212,7 @@ function countIndexedForModel(
   modelId: SearchModelId
 ): number {
   if (usesHybridIndex(modelId)) {
-    const hybridCount = countHybridEmbeddingsForModel(db, modelId);
-    if (hybridCount > 0) return hybridCount;
+    return countHybridEmbeddingsForModel(db, modelId);
   }
   return countEmbeddingsForModel(db, modelId);
 }
@@ -236,8 +244,12 @@ export async function getIndexStatus(): Promise<IndexStatus> {
   const opened = await openLibraryDbSafe();
   const prefs = await readAppPreferences();
   const modelId = sanitizeSearchModelId(prefs.aiSearchModelId ?? activeSearchModelId);
-  const total = opened ? countIndexableImageCards(opened.db) : 0;
-  const indexed = opened ? countIndexedForModel(opened.db, modelId) : 0;
+  const vectorProgress = opened ? countArtVectorProgress(opened.db, modelId) : null;
+  const artStatuses = opened ? countArtAnalysisStatuses(opened.db) : null;
+  const total = indexStage === 'art-vectors' ? vectorProgress?.total ?? 0 : (opened ? countIndexableImageCards(opened.db) : 0);
+  const indexed = indexStage === 'art-vectors' ? vectorProgress?.indexed ?? 0 : (opened ? (indexStage === 'art'
+    ? countCompletedArtAnalysis(opened.db, Boolean(resolveQwenTags(app.getPath('userData'))))
+    : countIndexedForModel(opened.db, modelId)) : 0);
   return {
     indexed,
     total,
@@ -245,11 +257,19 @@ export async function getIndexStatus(): Promise<IndexStatus> {
     paused: indexPaused,
     currentCardId,
     currentCardProgress,
-    stage: indexStage
+    stage: indexStage,
+    artIndexed: opened ? countCompletedArtAnalysis(opened.db, Boolean(resolveQwenTags(app.getPath('userData')))) : 0,
+    artTotal: opened ? countIndexableImageCards(opened.db) : 0,
+    artFailed: lastArtFailures,
+    artUnknown: artStatuses?.unknown ?? 0,
+    artFallback: artStatuses?.fallback ?? 0,
+    autoTagPending: opened && prefs.aiAutoTagEnabled && prefs.aiAutoTagOnImport ? countPendingAutoTags(opened.db) : 0,
+    artVectorIndexed: vectorProgress?.indexed ?? 0,
+    artVectorTotal: vectorProgress?.total ?? 0
   };
 }
 
-function resolveImageAbsPath(
+export function resolveImageAbsPath(
   libraryRoot: string,
   cardId: string,
   db: NonNullable<ReturnType<typeof getLibraryDb>>
@@ -276,11 +296,11 @@ async function ensureWorkerReady(): Promise<boolean> {
   await ensureModelsDirs(userData);
 
   try {
-    if (modelId === 'clip-vit-base-patch32') {
-      if (workerReadyModelId === MODEL_CATALOG['search-clip'].id && activeSearchModelId === modelId) {
+    if (modelId === 'siglip2-base-patch16-224') {
+      if (workerReadyModelId === MODEL_CATALOG['search-siglip2'].id && activeSearchModelId === modelId) {
         return true;
       }
-      const loaded = await initAiWorker('search-clip', modelsDir, {
+      const loaded = await initAiWorker('search-siglip2', modelsDir, {
         threads: prefs.aiThreads,
         gpuLayers: prefs.aiGpuLayers,
         maxRamMb: prefs.aiMaxRamMb
@@ -346,7 +366,7 @@ export async function indexCardById(
       } else {
         indexStage = 'captions';
         if (!(await isModelInstalled(app.getPath('userData'), 'caption'))) {
-          throw new Error('Модель описания (JoyCaption) не установлена');
+          throw new Error('Модель описания Qwen3-VL-4B-Instruct не установлена');
         }
         const onHeavyStatus = (message: string) => {
           logAiIndexer(message, { cardId });
@@ -385,12 +405,11 @@ export async function indexCardById(
     {
       indexStage = 'embeddings';
       const liveDb = requireLibraryDb(opened.root);
-      const tagNames = getCardTagNames(liveDb, cardId);
 
       if (usesHybridIndex(searchModelId)) {
         logAiIndexer('Гибридные эмбеддинги', { cardId, searchModelId });
         setCurrentCardProgress(65);
-        const hybrid = await embedHeavyHybridForIndex(imagePath, caption, tagNames, searchModelId);
+        const hybrid = await embedHeavyHybridForIndex(imagePath, caption, searchModelId);
         setCurrentCardProgress(85);
         upsertHybridCardEmbeddings(
           liveDb,
@@ -467,6 +486,7 @@ async function runIndexingLoop(
       let autoTagCards = 0;
       let autoTagTags = 0;
       let autoTagCreated = 0;
+      const autoTagSkipped = new Set<string>();
       lastIndexed = indexed;
       lastTotal = total;
       logAiIndexer('Старт цикла индексации', {
@@ -483,25 +503,35 @@ async function runIndexingLoop(
       while (!indexPaused) {
         const queued = pendingCardIds.splice(0, pendingCardIds.length);
         const batchSize = needsSearchCaption(modelId) ? HEAVY_BATCH_SIZE : BATCH_SIZE;
-        const missing = listMissingForModel(db, modelId, batchSize);
+        // Fetch past failures from this run so one bad file cannot block later cards.
+        const missing = listMissingForModel(db, modelId, batchSize + skippedCardIds.size)
+          .filter(id => !skippedCardIds.has(id)).slice(0, batchSize);
         const targets = [...new Set([...queued, ...missing])].filter((id) => !skippedCardIds.has(id));
         if (targets.length === 0) break;
 
         for (const cardId of targets) {
           if (indexPaused) break;
           await waitForNavigationIpc();
+          if (indexPaused || getActiveLibraryRoot() !== opened.root) break;
           currentCardId = cardId;
           currentCardProgress = 0;
           lastError = null;
           broadcastProgress(indexed, total, true);
           beginAiOpAbort();
+          if (!skipAutoTags && prefs.aiAutoTagEnabled && prefs.aiAutoTagOnImport) enqueueAutoTag(db, cardId, 'image');
           const ok = await indexCardById(cardId, { refreshCaption: refreshCaptions });
           if (ok) {
             didWork = true;
-            if (!skipAutoTags) {
+            if (!skipAutoTags && prefs.aiAutoTagEnabled && prefs.aiAutoTagOnImport) {
               try {
+                await waitForSearchActivity();
+                if (indexPaused) { pendingCardIds.unshift(cardId); break; }
+                if (getActiveLibraryRoot() !== opened.root) break;
                 const { applyAutoTagsAfterIndex } = await import('./suggestTags');
-                const auto = await applyAutoTagsAfterIndex(cardId);
+                const generation = getAutoTagGeneration(db, cardId);
+                const auto = await applyAutoTagsAfterIndex(cardId, generation);
+                if (auto && !auto.retryable && generation !== null) completeAutoTag(db, cardId, generation);
+                else autoTagSkipped.add(cardId);
                 if (auto && (auto.added > 0 || auto.created > 0)) {
                   indexStage = 'tags';
                   autoTagCards += auto.added > 0 ? 1 : 0;
@@ -509,6 +539,7 @@ async function runIndexingLoop(
                   autoTagCreated += auto.created;
                 }
               } catch (err) {
+                autoTagSkipped.add(cardId);
                 logAiIndexerWarn('Автотегирование после индексации не выполнено', {
                   cardId,
                   error: err instanceof Error ? err.message : String(err)
@@ -516,9 +547,11 @@ async function runIndexingLoop(
               }
             }
           } else if (isIndexPauseError(lastError)) {
+            autoTagSkipped.add(cardId);
             pendingCardIds.unshift(cardId);
             logAiIndexer('Карточка отложена — индексация приостановлена', { cardId });
           } else {
+            autoTagSkipped.add(cardId);
             skippedCardIds.add(cardId);
             logAiIndexerWarn('Карточка пропущена до конца сессии индексации', {
               cardId,
@@ -540,13 +573,134 @@ async function runIndexingLoop(
         }
       }
 
+      // Checkpoint pending imports before work starts; resume them after a restart.
+      while (!skipAutoTags && prefs.aiAutoTagEnabled && prefs.aiAutoTagOnImport && !indexPaused && pendingCardIds.length === 0 && getActiveLibraryRoot() === opened.root) {
+        db = requireLibraryDb(opened.root);
+        const cardId = listPendingAutoTags(db, autoTagSkipped.size + 1).find(id => !autoTagSkipped.has(id));
+        if (!cardId) break;
+        await waitForNavigationIpc();
+        await waitForSearchActivity();
+        if (indexPaused || getActiveLibraryRoot() !== opened.root) break;
+        currentCardId = cardId;
+        indexStage = 'tags';
+        try {
+          const { applyAutoTagsAfterIndex } = await import('./suggestTags');
+          const generation = getAutoTagGeneration(db, cardId);
+          const auto = await applyAutoTagsAfterIndex(cardId, generation);
+          if (auto && !auto.retryable && generation !== null) completeAutoTag(db, cardId, generation);
+          else autoTagSkipped.add(cardId);
+          if (auto && (auto.added > 0 || auto.created > 0)) {
+            autoTagCards += auto.added > 0 ? 1 : 0;
+            autoTagTags += auto.added;
+            autoTagCreated += auto.created;
+            didWork = true;
+          }
+        } catch { autoTagSkipped.add(cardId); }
+      }
+
+      // Backfill existing cards without touching embeddings, captions, or user tags.
+      // Failed cards are skipped for this run and retried on the next scheduled run.
+      const artSkipped = new Set<string>();
+      lastArtFailures = 0;
+      const requireDescription = Boolean(resolveQwenTags(app.getPath('userData')));
+      while (!indexPaused && pendingCardIds.length === 0) {
+        if (getActiveLibraryRoot() !== opened.root) break;
+        db = requireLibraryDb(opened.root);
+        const candidates = listMissingArtAnalysis(db, artSkipped.size + 1, requireDescription);
+        const cardId = candidates.find(id => !artSkipped.has(id));
+        if (!cardId) break;
+        await waitForNavigationIpc();
+        await waitForSearchActivity();
+        if (indexPaused || getActiveLibraryRoot() !== opened.root) break;
+        const imagePath = resolveImageAbsPath(opened.root, cardId, db);
+        if (!imagePath) { artSkipped.add(cardId); lastArtFailures = artSkipped.size; continue; }
+        currentCardId = cardId;
+        currentCardProgress = 0;
+        indexStage = 'art';
+        broadcastProgress(countCompletedArtAnalysis(db, requireDescription), total, true);
+        beginAiOpAbort();
+        try {
+          await analyzeArtCard(db, cardId, imagePath, {
+            threads: prefs.aiThreads, gpuLayers: prefs.aiGpuLayers, maxRamMb: prefs.aiMaxRamMb
+          });
+          clearAiSearchCache();
+          didWork = true;
+          broadcastProgress(countCompletedArtAnalysis(db, requireDescription), total, true);
+        } catch (error) {
+          if (indexPaused) break;
+          artSkipped.add(cardId);
+          lastArtFailures = artSkipped.size;
+          logAiIndexerWarn('Художественный анализ отложен', { cardId, error: String(error) });
+        }
+      }
+
+      // Process a small batch at a time while the embedding model is loaded.
+      // Each card is committed atomically, and its source hash is the checkpoint.
+      const vectorSkipped = new Set<string>();
+      while (!indexPaused && pendingCardIds.length === 0 && getActiveLibraryRoot() === opened.root) {
+        db = requireLibraryDb(opened.root);
+        const candidates = listArtVectorCandidates(db, modelId, vectorSkipped.size + 12)
+          .filter(row => !vectorSkipped.has(row.cardId)).slice(0, 12);
+        if (!candidates.length) break;
+        const memo = new Map<string, Float32Array>();
+        const vectorProgress = countArtVectorProgress(db, modelId);
+        let vectorIndexed = vectorProgress.indexed;
+        for (const candidate of candidates) {
+          if (indexPaused || pendingCardIds.length || getActiveLibraryRoot() !== opened.root) break;
+          await waitForNavigationIpc();
+          await waitForSearchActivity();
+          if (indexPaused || pendingCardIds.length || getActiveLibraryRoot() !== opened.root) break;
+          currentCardId = candidate.cardId;
+          currentCardProgress = 0;
+          indexStage = 'art-vectors';
+          broadcastProgress(vectorIndexed, vectorProgress.total, true);
+          beginAiOpAbort();
+          try {
+            const texts = artVectorTexts(candidate.raw);
+            const vectors: Partial<Record<typeof ART_VECTOR_LAYERS[number], Float32Array>> = {};
+            const missing = new Set<string>();
+            for (const layer of ART_VECTOR_LAYERS) {
+              if (!texts[layer]) continue;
+              const vector = memo.get(texts[layer]) ?? getCachedArtVector(db, modelId, texts[layer]);
+              if (vector) memo.set(texts[layer], vector);
+              else missing.add(texts[layer]);
+            }
+            if (missing.size) {
+              await waitForSearchActivity();
+              if (indexPaused || getActiveLibraryRoot() !== opened.root) break;
+              const requests = [...missing];
+              const batch = await embedSearchTexts(modelId, requests, getModelsDir());
+              if (batch.length !== requests.length) throw new Error('Invalid art vector batch');
+              for (let i = 0; i < requests.length; i++) {
+                const vector = Float32Array.from(batch[i]!);
+                if (!vector.length || !vector.every(Number.isFinite) || !vector.some(n => n !== 0)) throw new Error('Invalid art vector');
+                memo.set(requests[i]!, vector);
+              }
+            }
+            for (const layer of ART_VECTOR_LAYERS) if (texts[layer]) vectors[layer] = memo.get(texts[layer]);
+            if (indexPaused || getActiveLibraryRoot() !== opened.root) break;
+            if (!saveArtVectors(db, candidate.cardId, modelId, candidate.raw, vectors)) continue;
+            vectorIndexed++;
+            broadcastProgress(vectorIndexed, vectorProgress.total, true);
+            clearAiSearchCache();
+            didWork = true;
+          } catch (error) {
+            if (indexPaused) break;
+            vectorSkipped.add(candidate.cardId);
+            lastArtFailures = artSkipped.size + vectorSkipped.size;
+            logAiIndexerWarn('Вектор художественного анализа отложен', { cardId: candidate.cardId, error: String(error) });
+          }
+        }
+      }
+
       db = requireLibraryDb(opened.root);
       indexed = countIndexedForModel(db, modelId);
       total = countIndexableImageCards(db);
       lastIndexed = indexed;
       lastTotal = total;
       if (didWork) {
-        broadcastComplete(indexed, total);
+        if (artSkipped.size + vectorSkipped.size === 0 && !indexPaused) broadcastComplete(indexed, total);
+        else if (artSkipped.size + vectorSkipped.size > 0) broadcastError(`Художественный анализ: отложено ${artSkipped.size + vectorSkipped.size} карточек. Повторите индексирование позже.`);
         if (autoTagCards > 0 || autoTagCreated > 0) {
           const { broadcastAutoTagApplied } = await import('./suggestTags');
           broadcastAutoTagApplied({
@@ -597,6 +751,7 @@ export async function runFullReindex(): Promise<void> {
 
   const db = requireLibraryDb(opened.root);
   const modelId = sanitizeSearchModelId(prefs.aiSearchModelId ?? activeSearchModelId);
+  resetUnknownArtAnalysis(db);
   deleteEmbeddingsForModel(db, modelId);
   clearAiSearchCache();
   logAiIndexer('Полная переиндексация активной модели', { modelId });
@@ -642,6 +797,11 @@ export async function queueCardsForIndexing(cardIds: string[]): Promise<void> {
   if (cardIds.length === 0) return;
   const ids = cardIds.filter(Boolean);
   const userData = app.getPath('userData');
+
+  if (prefs.aiAutoTagEnabled && prefs.aiAutoTagOnImport) {
+    const opened = await openLibraryDbSafe();
+    if (opened) for (const id of new Set(ids)) enqueueAutoTag(opened.db, id);
+  }
 
   const searchOn = prefs.aiSearchEnabled || prefs.aiSemanticSearchEnabled;
   if (searchOn && (await hasAnyInstalledSearchModel(userData) || await isModelInstalled(userData, 'caption'))) {

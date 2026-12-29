@@ -1,7 +1,7 @@
 import { CARD_RATING_MAX, clampCardRating } from './cardRating';
 
 /**
- * Максимальный бонус за 5 звёзд. Та же величина, что `captionTextBoostMax` в hybrid fusion (0.18).
+ * Максимальный бонус за 5 звёзд.
  * Добавляется только после отсечки по релевантности, чтобы не протаскивать слабые совпадения в выдачу.
  */
 export const RATING_SEARCH_BOOST_MAX = 0.18;
@@ -40,13 +40,14 @@ export function relevanceFromClampedDistance(distance: number, maxDistance: numb
  */
 export function applyRatingSearchBoost<T extends { cardId: string; score: number }>(
   items: readonly T[],
-  ratingByCardId: ReadonlyMap<string, number>
+  ratingByCardId: ReadonlyMap<string, number>,
+  weight = 1
 ): T[] {
   if (items.length === 0) return [];
   return items
     .map((item) => ({
       ...item,
-      score: item.score + computeRatingSearchBoost(ratingByCardId.get(item.cardId) ?? 0)
+      score: item.score + weight * computeRatingSearchBoost(ratingByCardId.get(item.cardId) ?? 0)
     }))
     .sort((a, b) => b.score - a.score);
 }

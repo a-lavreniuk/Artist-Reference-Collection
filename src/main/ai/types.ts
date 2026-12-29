@@ -1,20 +1,20 @@
 /** Shared AI semantic search types (main process + worker). */
 
 /** Catalog roles: three search models + caption (JoyCaption for descriptions / auto-tags). */
-export type ModelRole = 'search-clip' | 'search-embed-2b' | 'search-embed-8b' | 'caption';
+export type ModelRole = 'search-siglip2' | 'search-embed-2b' | 'search-embed-8b' | 'caption';
 
 export type SearchModelId =
-  | 'clip-vit-base-patch32'
+  | 'siglip2-base-patch16-224'
   | 'qwen3-vl-embedding-2b'
   | 'qwen3-vl-embedding-8b';
 
-export type CaptionModelId = 'joycaption-beta-one';
+export type CaptionModelId = 'qwen3-vl-4b-instruct';
 
 export type AiModelId = SearchModelId | CaptionModelId;
 
 /**
  * @deprecated Prefer ModelRole / SearchModelId. Kept for migration and a few legacy call sites.
- * light ≈ CLIP search; heavy ≈ caption (JoyCaption) historically bundled search+caption.
+ * light ≈ SigLIP 2 search; heavy ≈ caption (JoyCaption) historically bundled search+caption.
  */
 export type ModelTier = 'light' | 'heavy';
 
@@ -55,31 +55,41 @@ export type ModelCatalogEntry = {
 };
 
 export const SEARCH_MODEL_IDS: SearchModelId[] = [
-  'clip-vit-base-patch32',
+  'siglip2-base-patch16-224',
   'qwen3-vl-embedding-2b',
   'qwen3-vl-embedding-8b'
 ];
 
 export const MODEL_ROLES: ModelRole[] = [
-  'search-clip',
+  'search-siglip2',
   'search-embed-2b',
   'search-embed-8b',
   'caption'
 ];
 
+export const SIGLIP_FILES = {
+  'config.json': 435,
+  'preprocessor_config.json': 394,
+  'tokenizer_config.json': 47240,
+  'tokenizer.json': 34363039,
+  'onnx/text_model_quantized.onnx': 283438275,
+  'onnx/vision_model_quantized.onnx': 94553333
+} as const;
+
 export const MODEL_CATALOG: Record<ModelRole, ModelCatalogEntry> = {
-  'search-clip': {
-    id: 'clip-vit-base-patch32',
-    role: 'search-clip',
+  'search-siglip2': {
+    id: 'siglip2-base-patch16-224',
+    role: 'search-siglip2',
     tier: 'light',
     stack: 'transformers',
-    hfId: 'Xenova/clip-vit-base-patch32',
+    hfId: 'onnx-community/siglip2-base-patch16-224-ONNX',
+    hfRevision: 'dedd1e35000301332db9d8d769b3c0f9d5af72ad',
     catalogRevision: 1,
     label: 'Лёгкая',
     description:
-      'Быстрый поиск по содержимому изображений. Подходит, если нет мощного GPU.',
-    sizeLabel: '~350 МБ',
-    sizeMb: 350,
+      'SigLIP 2 ищет изображения по запросам на разных языках. Работает на процессоре.',
+    sizeLabel: 'до ~3.3 ГБ',
+    sizeMb: 413,
     minRamMb: 2048,
     searchLevel: 'light'
   },
@@ -92,7 +102,7 @@ export const MODEL_CATALOG: Record<ModelRole, ModelCatalogEntry> = {
     label: 'Средняя',
     description:
       'Ищет по смыслу текста и картинки, а не только по внешнему сходству. Лучше понимает запрос и находит близкие референсы.',
-    sizeLabel: '~2.3 ГБ',
+    sizeLabel: 'до ~8.5 ГБ',
     sizeMb: 2300,
     minRamMb: 8192,
     searchLevel: 'medium',
@@ -110,7 +120,7 @@ export const MODEL_CATALOG: Record<ModelRole, ModelCatalogEntry> = {
     label: 'Тяжёлая',
     description:
       'Максимальное качество поиска по сложным сценам. Лучше различает тонкие отличия между похожими кадрами.',
-    sizeLabel: '~5.8 ГБ',
+    sizeLabel: 'до ~12 ГБ',
     sizeMb: 5800,
     minRamMb: 12288,
     searchLevel: 'heavy',
@@ -120,31 +130,28 @@ export const MODEL_CATALOG: Record<ModelRole, ModelCatalogEntry> = {
     ]
   },
   caption: {
-    id: 'joycaption-beta-one',
+    id: 'qwen3-vl-4b-instruct',
     role: 'caption',
     tier: 'heavy',
     stack: 'llama-caption',
-    hfId: 'mradermacher/llama-joycaption-beta-one-hf-llava-GGUF',
-    catalogRevision: 1,
-    label: 'JoyCaption',
+    hfId: 'unsloth/Qwen3-VL-4B-Instruct-GGUF',
+    hfRevision: 'cc8afd4bea64f2f91703708e20bd3e2847a6440e',
+    catalogRevision: 2,
+    label: 'Qwen3-VL-4B-Instruct',
     description:
       'Анализирует изображение или кадры видео и предлагает метки из каталога. При необходимости создаёт новые метки.',
-    sizeLabel: '~5.5 ГБ',
-    sizeMb: 5500,
-    minRamMb: 12288,
+    sizeLabel: 'до ~5.6 ГБ',
+    sizeMb: 4600,
+    minRamMb: 8192,
     files: [
-      { name: 'llama-joycaption-beta-one-hf-llava.Q4_K_M.gguf', role: 'weights' },
-      {
-        name: 'llama-joycaption-beta-one-llava-mmproj-model-f16.gguf',
-        role: 'mmproj',
-        hfId: 'concedo/llama-joycaption-beta-one-hf-llava-mmproj-gguf'
-      }
+      { name: 'Qwen3-VL-4B-Instruct-Q4_K_M.gguf', role: 'weights' },
+      { name: 'mmproj-F16.gguf', role: 'mmproj' }
     ]
   }
 };
 
 export const SEARCH_ROLE_BY_ID: Record<SearchModelId, ModelRole> = {
-  'clip-vit-base-patch32': 'search-clip',
+  'siglip2-base-patch16-224': 'search-siglip2',
   'qwen3-vl-embedding-2b': 'search-embed-2b',
   'qwen3-vl-embedding-8b': 'search-embed-8b'
 };
@@ -167,7 +174,7 @@ export function getEntryByModelId(modelId: string): ModelCatalogEntry | null {
 
 /** Legacy: map old light/heavy tier to a catalog role (best-effort). */
 export function roleFromLegacyTier(tier: ModelTier): ModelRole {
-  return tier === 'heavy' ? 'caption' : 'search-clip';
+  return tier === 'heavy' ? 'caption' : 'search-siglip2';
 }
 
 export type HardwareInfo = {
@@ -199,7 +206,15 @@ export type IndexStatus = {
   currentCardId: string | null;
   currentCardProgress: number | null;
   /** Current pipeline stage for UI copy. */
-  stage?: 'embeddings' | 'captions' | 'tags' | null;
+  stage?: 'embeddings' | 'captions' | 'tags' | 'art' | 'art-vectors' | null;
+  artIndexed?: number;
+  artTotal?: number;
+  artFailed?: number;
+  artUnknown?: number;
+  artFallback?: number;
+  autoTagPending?: number;
+  artVectorIndexed?: number;
+  artVectorTotal?: number;
 };
 
 export type ModelInstallStatus = {
@@ -246,8 +261,13 @@ export type AiStatus = {
   resources: AiResourceSettings;
   resourcePreset: number;
   searchStrictness: number;
+  rerankerEnabled: boolean;
+  rerankerInstalled: boolean;
   autoTagEnabled: boolean;
   autoTagVolume: number;
+  autoTagQwenAvailable?: boolean;
+  autoTagQwen?: boolean;
+  autoTagPrecision: number;
   autoTagCatalogMode: 'reuse' | 'reuse_create';
   autoTagOnImport: boolean;
   index: IndexStatus;
@@ -275,6 +295,7 @@ export type AiSearchResult = {
 };
 
 export type WorkerRequest =
+  | { type: 'embed-tag'; id: number; text: string; modelsDir: string }
   | { type: 'ping' }
   | { type: 'init'; role: ModelRole; modelsDir: string; resources: AiResourceSettings }
   | { type: 'download-model'; role: ModelRole; modelsDir: string; resources: AiResourceSettings }
@@ -287,6 +308,8 @@ export type WorkerRequest =
   | { type: 'unload' };
 
 export type WorkerResponse =
+  | { type: 'tag-vector'; id: number; vector: number[] }
+  | { type: 'tag-error'; id: number; message: string }
   | { type: 'pong' }
   | { type: 'ready'; modelId: string; role: ModelRole; tier?: ModelTier }
   | {

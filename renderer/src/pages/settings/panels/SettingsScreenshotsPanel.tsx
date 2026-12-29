@@ -34,16 +34,13 @@ export default function SettingsScreenshotsPanel() {
       <div className={`arc-settings-main__content${ready ? ' is-prefs-ready' : ''}`}>
         <div className="arc-settings-desc-block">
           <p className="text-m arc-settings-desc-block__text">{LABEL_DESCRIPTION}</p>
+          <SettingsToggleRow
+            label={LABEL_ENABLE}
+            pressed={prefs?.screenshotsEnabled === true}
+            disabled={disabled}
+            onPressedChange={(screenshotsEnabled) => void update({ screenshotsEnabled })}
+          />
         </div>
-
-        <SettingsSeparator />
-
-        <SettingsToggleRow
-          label={LABEL_ENABLE}
-          pressed={prefs?.screenshotsEnabled === true}
-          disabled={disabled}
-          onPressedChange={(screenshotsEnabled) => void update({ screenshotsEnabled })}
-        />
 
         {prefs?.screenshotsEnabled ? (
           <>

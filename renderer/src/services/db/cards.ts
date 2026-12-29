@@ -378,6 +378,7 @@ export async function insertImportedCards(newCards: CardRecord[]): Promise<void>
 export async function updateCardPayload(
   cardId: string,
   patch: {
+    automaticTags?: boolean;
     tagIds?: string[];
     collectionIds?: string[];
     description?: string;

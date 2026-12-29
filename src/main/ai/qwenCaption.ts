@@ -4,21 +4,22 @@ import { MODEL_CATALOG } from './types';
 import { resolveModelFilePaths } from './modelManager';
 import { captionImageViaServer, resolveLlamaServerBinary, type LlamaServerHooks } from './llamaCppBridge';
 
-export async function generateJoyCaption(
+export async function generateQwenCaption(
   userDataPath: string,
   imagePath: string,
   resources: AiResourceSettings,
   hooks?: LlamaServerHooks,
-  prompt?: string
+  prompt?: string,
+  format?: 'tags'
 ): Promise<string> {
   const entry = MODEL_CATALOG.caption;
   const { weightsPath, mmprojPath } = resolveModelFilePaths(userDataPath, entry);
   if (!weightsPath || !existsSync(weightsPath) || !mmprojPath || !existsSync(mmprojPath)) {
-    throw new Error('Файлы JoyCaption не найдены');
+    throw new Error('Файлы Qwen3-VL-4B-Instruct не найдены');
   }
   if (!resolveLlamaServerBinary(userDataPath, (resources.gpuLayers ?? 0) > 0)) {
     throw new Error(
-      'Для JoyCaption нужен llama-server. Переустановите модель в Настройки → Автотеги.'
+      'Для Qwen нужен llama-server. Переустановите модель в Настройки → Автотеги.'
     );
   }
   return captionImageViaServer(
@@ -28,11 +29,12 @@ export async function generateJoyCaption(
     imagePath,
     resources,
     prompt,
-    hooks
+    hooks,
+    format
   );
 }
 
-export async function testJoyCaptionLoad(
+export async function testQwenCaptionLoad(
   userDataPath: string,
   resources: AiResourceSettings
 ): Promise<{ ok: boolean; message: string }> {

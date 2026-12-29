@@ -1,6 +1,6 @@
-export type AiModelRole = 'search-clip' | 'search-embed-2b' | 'search-embed-8b' | 'caption';
+export type AiModelRole = 'search-siglip2' | 'search-embed-2b' | 'search-embed-8b' | 'caption';
 export type AiSearchModelId =
-  | 'clip-vit-base-patch32'
+  | 'siglip2-base-patch16-224'
   | 'qwen3-vl-embedding-2b'
   | 'qwen3-vl-embedding-8b';
 /** @deprecated Prefer AiModelRole / AiSearchModelId */
@@ -51,7 +51,15 @@ export type AiIndexStatus = {
   paused: boolean;
   currentCardId: string | null;
   currentCardProgress: number | null;
-  stage?: 'embeddings' | 'captions' | 'tags' | null;
+  stage?: 'embeddings' | 'captions' | 'tags' | 'art' | 'art-vectors' | null;
+  artIndexed?: number;
+  artTotal?: number;
+  artFailed?: number;
+  artUnknown?: number;
+  artFallback?: number;
+  autoTagPending?: number;
+  artVectorIndexed?: number;
+  artVectorTotal?: number;
 };
 
 export type AiLlamaRuntimeStatus = {
@@ -88,8 +96,13 @@ export type AiStatus = {
   resources: { threads: number; gpuLayers: number; maxRamMb: number };
   resourcePreset: number;
   searchStrictness: number;
+  rerankerEnabled: boolean;
+  rerankerInstalled: boolean;
   autoTagEnabled: boolean;
   autoTagVolume: number;
+  autoTagQwenAvailable?: boolean;
+  autoTagQwen?: boolean;
+  autoTagPrecision: number;
   autoTagCatalogMode: 'reuse' | 'reuse_create';
   autoTagOnImport: boolean;
   index: AiIndexStatus;

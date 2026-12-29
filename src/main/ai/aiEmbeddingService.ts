@@ -2,20 +2,17 @@ import { app } from 'electron';
 
 import { readAppPreferences } from '../appPreferences';
 import type { AiResourceSettings, SearchModelId } from './types';
-import { MODEL_CATALOG } from './types';
 import {
   embedImageInWorker,
   embedTextInWorker,
   getModelsDir,
-  initAiWorker,
-  downloadModelInWorker
+  initAiWorker
 } from './aiWorkerBridge';
-import { isModelInstalled, hasModelArtifactsOnDisk } from './modelManager';
-import { recordInstalledModel } from './modelManifest';
-import { generateJoyCaption } from './joyCaption';
+import { isModelInstalled } from './modelManager';
+import { generateQwenCaption } from './qwenCaption';
 import { buildIndexCaptionPrompt } from './joyCaptionPrompt';
-import { prepareSearchQuery, prepareSearchQueryRaw } from './queryPrep';
-import { embedQwenImage, embedQwenText, isQwenSearchModelId } from './qwenVlEmbedding';
+import { prepareSearchQueryRaw } from './queryPrep';
+import { embedQwenImage, embedQwenText, embedQwenTexts, isQwenSearchModelId } from './qwenVlEmbedding';
 
 async function readResources(): Promise<AiResourceSettings> {
   const prefs = await readAppPreferences();
@@ -26,36 +23,12 @@ async function readResources(): Promise<AiResourceSettings> {
   };
 }
 
-export async function ensureLightClipForHybrid(
-  onProgress?: (info: number | { percent: number; bytesReceived?: number; bytesTotal?: number }) => void,
-  options?: { allowDownload?: boolean }
-): Promise<string> {
-  const userData = app.getPath('userData');
-  const resources = await readResources();
-  const modelsDir = getModelsDir();
-  const entry = MODEL_CATALOG['search-clip'];
-
-  if (!(await isModelInstalled(userData, 'search-clip'))) {
-    if (!options?.allowDownload) {
-      throw new Error('Лёгкая модель не установлена. Скачайте её в настройках AI.');
-    }
-    await downloadModelInWorker('search-clip', modelsDir, resources, onProgress);
-    if (!(await hasModelArtifactsOnDisk(userData, 'search-clip'))) {
-      throw new Error('Файлы лёгкой модели не найдены после загрузки. Попробуйте ещё раз.');
-    }
-    await recordInstalledModel(userData, 'search-clip', entry, entry.hfRevision ?? 'main');
+async function ensureSiglipWorker(): Promise<string> {
+  if (!(await isModelInstalled(app.getPath('userData'), 'search-siglip2'))) {
+    throw new Error('Скачайте SigLIP 2 в настройках умного поиска.');
   }
-
-  const loaded = await initAiWorker('search-clip', modelsDir, resources);
+  const loaded = await initAiWorker('search-siglip2', getModelsDir(), await readResources());
   return loaded.modelId;
-}
-
-async function ensureClipWorker(): Promise<string> {
-  return ensureLightClipForHybrid();
-}
-
-export function clipModelId(): string {
-  return MODEL_CATALOG['search-clip'].id;
 }
 
 export function isQwenSearchModel(modelId: string): boolean {
@@ -63,8 +36,8 @@ export function isQwenSearchModel(modelId: string): boolean {
 }
 
 export async function embedSearchImage(modelId: SearchModelId, imagePath: string): Promise<number[]> {
-  if (modelId === 'clip-vit-base-patch32') {
-    await ensureClipWorker();
+  if (modelId === 'siglip2-base-patch16-224') {
+    await ensureSiglipWorker();
     return embedImageInWorker(imagePath, modelId);
   }
   const userData = app.getPath('userData');
@@ -77,14 +50,25 @@ export async function embedSearchText(
   text: string,
   modelsDir: string
 ): Promise<number[]> {
-  if (modelId === 'clip-vit-base-patch32') {
-    await ensureClipWorker();
-    const prepared = await prepareSearchQuery(text, modelsDir);
+  if (modelId === 'siglip2-base-patch16-224') {
+    await ensureSiglipWorker();
+    const prepared = prepareSearchQueryRaw(text);
     return embedTextInWorker(prepared, modelId);
   }
   const userData = app.getPath('userData');
   const resources = await readResources();
   return embedQwenText(userData, prepareSearchQueryRaw(text), resources, modelId);
+}
+
+export async function embedSearchTexts(modelId: SearchModelId, texts: string[], modelsDir: string): Promise<number[][]> {
+  if (!texts.length) return [];
+  if (isQwenSearchModelId(modelId)) {
+    return embedQwenTexts(app.getPath('userData'), texts.map(prepareSearchQueryRaw), await readResources(), modelId);
+  }
+  await ensureSiglipWorker();
+  const result: number[][] = [];
+  for (const text of texts) result.push(await embedTextInWorker(prepareSearchQueryRaw(text), modelId));
+  return result;
 }
 
 /** @deprecated Prefer embedSearchImage */
@@ -96,7 +80,7 @@ export async function embedImageForTier(
   if (isQwenSearchModelId(modelId)) {
     return embedSearchImage(modelId as SearchModelId, imagePath);
   }
-  return embedSearchImage('clip-vit-base-patch32', imagePath);
+  return embedSearchImage('siglip2-base-patch16-224', imagePath);
 }
 
 /** @deprecated Prefer embedSearchText */
@@ -109,23 +93,20 @@ export async function embedTextForTier(
   if (isQwenSearchModelId(modelId)) {
     return embedSearchText(modelId as SearchModelId, text, modelsDir);
   }
-  return embedSearchText('clip-vit-base-patch32', text, modelsDir);
+  return embedSearchText('siglip2-base-patch16-224', text, modelsDir);
 }
 
 /**
- * Hybrid index for Qwen search + captions: visual = image embed, caption = text embed of caption+tags.
- * CLIP path keeps previous CLIP visual + CLIP caption text embeds.
+ * Hybrid index for Qwen search + captions: visual = image embed, caption = text embed of caption (tags are resolved at search time).
  */
 export async function embedHeavyHybridForIndex(
   imagePath: string,
   caption: string,
-  tagNames: string[],
   searchModelId?: SearchModelId
 ): Promise<{ visual: number[]; caption: number[] }> {
-  const modelsDir = getModelsDir();
   const prefs = await readAppPreferences();
-  const modelId = searchModelId ?? prefs.aiSearchModelId ?? 'clip-vit-base-patch32';
-  const captionText = [caption, ...tagNames].filter(Boolean).join('\n');
+  const modelId = searchModelId ?? prefs.aiSearchModelId ?? 'siglip2-base-patch16-224';
+  const captionText = caption.trim();
 
   if (isQwenSearchModelId(modelId)) {
     const userData = app.getPath('userData');
@@ -135,9 +116,9 @@ export async function embedHeavyHybridForIndex(
     return { visual, caption: captionVector };
   }
 
-  const lightId = await ensureClipWorker();
+  const lightId = await ensureSiglipWorker();
   const visual = await embedImageInWorker(imagePath, lightId);
-  const prepared = await prepareSearchQuery(captionText, modelsDir);
+  const prepared = prepareSearchQueryRaw(captionText);
   const captionVector = await embedTextInWorker(prepared, lightId);
   return { visual, caption: captionVector };
 }
@@ -148,7 +129,7 @@ export async function embedHeavyHybridQuery(
   searchModelId?: SearchModelId
 ): Promise<{ visual: number[]; caption: number[] }> {
   const prefs = await readAppPreferences();
-  const modelId = searchModelId ?? prefs.aiSearchModelId ?? 'clip-vit-base-patch32';
+  const modelId = searchModelId ?? prefs.aiSearchModelId ?? 'siglip2-base-patch16-224';
 
   if (isQwenSearchModelId(modelId)) {
     const userData = app.getPath('userData');
@@ -157,11 +138,10 @@ export async function embedHeavyHybridQuery(
     return { visual: vector, caption: vector };
   }
 
-  const lightId = await ensureClipWorker();
-  const prepared = await prepareSearchQuery(query, modelsDir);
-  const visual = await embedTextInWorker(prepared, lightId);
-  const caption = await embedTextInWorker(prepared, lightId);
-  return { visual, caption };
+  const lightId = await ensureSiglipWorker();
+  const prepared = prepareSearchQueryRaw(query);
+  const vector = await embedTextInWorker(prepared, lightId);
+  return { visual: vector, caption: vector };
 }
 
 export async function captionForHeavyIndex(
@@ -172,5 +152,5 @@ export async function captionForHeavyIndex(
   const prefs = await readAppPreferences();
   const resources = await readResources();
   const prompt = buildIndexCaptionPrompt(prefs);
-  return generateJoyCaption(userData, imagePath, resources, { onStatus }, prompt);
+  return generateQwenCaption(userData, imagePath, resources, { onStatus }, prompt);
 }

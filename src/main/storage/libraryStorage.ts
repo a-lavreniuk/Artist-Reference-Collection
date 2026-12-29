@@ -275,12 +275,17 @@ export function indexCardRowsFromDb(db: Database.Database, rows: Record<string, 
 }
 
 function syncCardRelations(
-  db: Database.Database, cardId: string, tagIds?: string[], collectionIds?: string[]
+  db: Database.Database, cardId: string, tagIds?: string[], collectionIds?: string[], automaticTagIds?: string[]
 ): void {
   if (tagIds) {
     db.prepare('DELETE FROM card_tags WHERE card_id = ?').run(cardId);
+    // Shared catalog operations also visit libraries not yet opened for migration.
     const insert = db.prepare('INSERT INTO card_tags (card_id, tag_id) VALUES (?, ?)');
     for (const id of tagIds) insert.run(cardId, id);
+    if (automaticTagIds?.length) {
+      const mark = db.prepare('UPDATE card_tags SET automatic = 1 WHERE card_id = ? AND tag_id = ?');
+      for (const id of automaticTagIds) mark.run(cardId, id);
+    }
   }
   if (collectionIds) {
     db.prepare('DELETE FROM card_collections WHERE card_id = ?').run(cardId);
@@ -689,7 +694,7 @@ export async function importMediaFile(
       const autoImport = options.autoImport;
       db.transaction(() => {
         insertCard();
-        syncCardRelations(db, cardId, cardJson.tagIds, cardJson.collectionIds);
+        syncCardRelations(db, cardId, cardJson.tagIds, cardJson.collectionIds, cardJson.automaticTagIds);
         autoImport.markImported(db);
       })();
       recomputeTagUsage(db, cardJson.tagIds);
@@ -781,6 +786,12 @@ function listCardsOnDb(db: Database.Database, params: ListCardsParams): CardInde
   const sql = `SELECT c.* FROM cards c${whereSql} ${orderSql} LIMIT ? OFFSET ?`;
   const rows = db.prepare(sql).all(...binds, params.limit, params.offset) as Record<string, unknown>[];
   return indexCardRowsWithRelations(db, rows);
+}
+
+// Search ranks the complete filtered set, independent of gallery pagination and sort.
+export function gallerySearchScope(db: Database.Database, params: ListCardsParams): Set<string> {
+  const { whereSql, binds } = listCardsFilterParts(db, { ...params, sort: DEFAULT_GALLERY_SORT });
+  return new Set(db.prepare(`SELECT c.id FROM cards c${whereSql}`).pluck().all(...binds) as string[]);
 }
 
 function listCardIdsOnDb(db: Database.Database, params: ListCardsParams): string[] {
@@ -1033,7 +1044,8 @@ export async function updateCardInStorage(
     rating?: number;
     customFields?: CustomFieldsMap;
     annotations?: CardAnnotationV1[];
-  }
+  },
+  source: 'manual' | 'automatic' = 'manual'
 ): Promise<void> {
   const root = path.resolve(libraryRoot);
   const db = await ensureLibraryReady(root);
@@ -1045,7 +1057,12 @@ export async function updateCardInStorage(
     const { getActiveLibraryEntry, readLibraryRootConfigSync } = await import('../librarySessionSnapshot');
     const { filterVisibleTagIds } = await import('./tagCatalog');
     const activeId = getActiveLibraryEntry(readLibraryRootConfigSync())?.id ?? null;
-    cardJson.tagIds = filterVisibleTagIds([...patch.tagIds], activeId);
+    const requested = source === 'automatic' ? [...new Set([...previousTagIds, ...patch.tagIds])] : patch.tagIds;
+    cardJson.tagIds = filterVisibleTagIds([...requested], activeId);
+    if (source === 'automatic') {
+      const added = cardJson.tagIds.filter(id => !previousTagIds.includes(id));
+      cardJson.automaticTagIds = [...(cardJson.automaticTagIds ?? []), ...added];
+    }
   }
   if (patch.collectionIds) {
     const collections = listCollections(root);
@@ -1120,7 +1137,7 @@ export async function updateCardInStorage(
   if (patch.tagIds || patch.collectionIds) {
     db.transaction(() => {
       update.run(...vals);
-      syncCardRelations(db, cardId, patch.tagIds && cardJson.tagIds, patch.collectionIds && cardJson.collectionIds);
+      syncCardRelations(db, cardId, patch.tagIds && cardJson.tagIds, patch.collectionIds && cardJson.collectionIds, cardJson.automaticTagIds);
     })();
   } else {
     update.run(...vals);
@@ -1463,7 +1480,7 @@ export async function importExistingCardFolder(
     serializeAnnotations(sanitizeCardAnnotations(cardJson.annotations ?? [])).json,
     serializeAnnotations(sanitizeCardAnnotations(cardJson.annotations ?? [])).text
   );
-  syncCardRelations(db, cardId, cardJson.tagIds ?? [], cardJson.collectionIds ?? []);
+  syncCardRelations(db, cardId, cardJson.tagIds ?? [], cardJson.collectionIds ?? [], cardJson.automaticTagIds);
   recomputeTagUsage(db, cardJson.tagIds ?? []);
 }
 
@@ -1633,7 +1650,7 @@ export type MergeTagsTargetMetadata = {
 };
 
 /** Прежний состав меток карточки — общая часть отмены для слияния и удаления. */
-export type TagCardsSnapshot = Array<{ libraryPath: string; cardId: string; tagIds: string[] }>;
+export type TagCardsSnapshot = Array<{ libraryPath: string; cardId: string; tagIds: string[]; automaticTagIds?: string[] }>;
 
 /** Прежнее состояние каталога и карточек — для отмены слияния. */
 export type MergeTagsUndo = {
@@ -1685,7 +1702,7 @@ async function applyCardTagIds(
     cardJson.tagIds = [...tagIds];
     await writeCardJson(libraryPath, cardJson);
   }
-  db.transaction(() => syncCardRelations(db, cardId, [...new Set(tagIds)]))();
+  db.transaction(() => syncCardRelations(db, cardId, [...new Set(tagIds)], undefined, cardJson?.automaticTagIds))();
 }
 
 /**
@@ -1723,7 +1740,12 @@ async function rewriteCardsWithTags(
                 tag_id: string;
               }>
             ).map((r) => String(r.tag_id));
-        snapshot.push({ libraryPath: lib.path, cardId, tagIds: previous });
+        snapshot.push({ libraryPath: lib.path, cardId, tagIds: previous, automaticTagIds: cardJson?.automaticTagIds });
+        if (cardJson?.automaticTagIds) {
+          const auto = new Set(cardJson.automaticTagIds);
+          const manual = new Set(nextTagIds(previous.filter(id => !auto.has(id))));
+          cardJson.automaticTagIds = nextTagIds([...auto]).filter(id => !manual.has(id));
+        }
         await applyCardTagIds(lib.path, db, cardId, nextTagIds(previous), cardJson);
       }
     } finally {
@@ -1765,7 +1787,9 @@ async function restoreCardsSnapshot(cards: TagCardsSnapshot): Promise<void> {
     if (!db) continue;
     try {
       for (const entry of entries) {
-        await applyCardTagIds(libraryPath, db, entry.cardId, entry.tagIds);
+        const card = await readCardJson(libraryPath, entry.cardId);
+        if (card) card.automaticTagIds = entry.automaticTagIds;
+        await applyCardTagIds(libraryPath, db, entry.cardId, entry.tagIds, card);
       }
     } finally {
       try {
@@ -2514,6 +2538,9 @@ export async function mergeDuplicateCards(
   const tagSet = new Set([...primaryJson.tagIds, ...secondaryJson.tagIds]);
   const colSet = new Set([...primaryJson.collectionIds, ...secondaryJson.collectionIds]);
 
+  const manualTags = new Set([primaryJson, secondaryJson].flatMap(card =>
+    card.tagIds.filter(id => !card.automaticTagIds?.includes(id))));
+  primaryJson.automaticTagIds = [...tagSet].filter(id => !manualTags.has(id));
   primaryJson.tagIds = [...tagSet];
   primaryJson.collectionIds = [...colSet];
 
@@ -2542,7 +2569,7 @@ export async function mergeDuplicateCards(
       modified,
       primaryId
     );
-    syncCardRelations(db, primaryId, primaryJson.tagIds, primaryJson.collectionIds);
+    syncCardRelations(db, primaryId, primaryJson.tagIds, primaryJson.collectionIds, primaryJson.automaticTagIds);
     const minId = primaryId < secondaryId ? primaryId : secondaryId;
     const maxId = primaryId < secondaryId ? secondaryId : primaryId;
     db.prepare('INSERT OR IGNORE INTO skipped_duplicate_pairs (min_id, max_id) VALUES (?, ?)').run(
@@ -2712,7 +2739,7 @@ export async function rebuildIndexFromCardJson(libraryRoot: string): Promise<voi
         packed.json,
         packed.text
       );
-      syncCardRelations(db, cardIdNorm, cardJson.tagIds, cardJson.collectionIds);
+      syncCardRelations(db, cardIdNorm, cardJson.tagIds, cardJson.collectionIds, cardJson.automaticTagIds);
     }
     recomputeTagUsage(db);
   });

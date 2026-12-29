@@ -58,6 +58,7 @@ export type CardJsonV1 = {
   linkUrl?: string;
   /** Оценка карточки: целое 0–5, 0 = без оценки. */
   rating?: number;
+  automaticTagIds?: string[];
   tagIds: string[];
   collectionIds: string[];
   phash?: ImageDupFingerprint;

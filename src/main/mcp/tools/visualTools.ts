@@ -94,7 +94,7 @@ export function registerVisualTools(ctx: McpRegisterContext): void {
           }
           const db = openLibraryDb(root);
           const indexed = isQwenSearchModel(modelId)
-              ? Math.max(countHybridEmbeddingsForModel(db, modelId), countEmbeddingsForModel(db, modelId))
+              ? countHybridEmbeddingsForModel(db, modelId)
               : countEmbeddingsForModel(db, modelId);
           if (indexed === 0) {
             throw new Error('Библиотека ещё не проиндексирована');
@@ -104,7 +104,7 @@ export function registerVisualTools(ctx: McpRegisterContext): void {
             imagePath: null,
             crop: null,
             libraryScope: libraryScope ?? 'all',
-            tier: modelId === 'clip-vit-base-patch32' ? 'light' : 'heavy',
+            tier: modelId === 'siglip2-base-patch16-224' ? 'light' : 'heavy',
             modelId,
             strictness: prefs.aiSearchStrictness,
             offset: offset ?? 0,

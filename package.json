@@ -21,7 +21,7 @@
     "rebuild:native": "electron-rebuild -f -w better-sqlite3,sharp,node-llama-cpp",
     "electron:dev": "npm run build:main && npm run build:preload && npm run rebuild:native && wait-on tcp:5173 && cross-env NODE_ENV=development electron .",
     "dev": "concurrently -k \"npm run renderer:dev\" \"npm run electron:dev\"",
-    "verify:ai-models": "node scripts/verify-ai-models.mjs",
+    "verify:ai-models": "npm run build:main && node scripts/verify-ai-models.mjs",
     "thumbs:regenerate": "npm run build:main && cross-env ELECTRON_RUN_AS_NODE=1 electron scripts/regenerate-thumbs.mjs",
     "postinstall": "electron-rebuild -f -w better-sqlite3,sharp,node-llama-cpp"
   },
@@ -60,6 +60,7 @@
     "gsap": "^3.15.0",
     "konva": "^10.3.0",
     "node-llama-cpp": "^3.14.0",
+    "onnxruntime-node": "^1.22.0",
     "react": "^19.2.5",
     "react-dom": "^19.2.5",
     "react-konva": "^19.2.3",

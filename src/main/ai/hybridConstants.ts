@@ -1,22 +1,17 @@
 import type { SearchModelId } from './types';
 
 /** Bump when hybrid caption payload / indexing steps change (e.g. visible UI text merge). */
-export const HYBRID_INDEX_VERSION = 2;
+export const HYBRID_INDEX_VERSION = 3;
 export const HYBRID_VISUAL_SUFFIX = '::visual';
 export const HYBRID_CAPTION_SUFFIX = '::caption';
 
-// Fusion weights calibrated for visual-dominant queries with caption support.
-// visual 0.55 — сохраняет качество на визуальных запросах;
-// caption 0.45 — усиливает описательные запросы;
-// tagsBoostMax 0.12 — мягкий буст без «ломания» выдачи.
-// captionTextBoostMax 0.18 — literal match по ai_caption (в т.ч. UI-текст на кадре).
-// Бонус рейтинга карточки (0–5 звёзд) использует ту же величину после отсечки.
+// General queries. Caption embeddings and literal text matches are separate signals.
 export const HYBRID_FUSION_WEIGHTS = {
-  visual: 0.55,
-  caption: 0.45,
+  visual: 0.35,
+  caption: 0.65,
   tagsBoostMax: 0.12,
   /** Literal match of query against ai_caption (incl. on-image UI text). */
-  captionTextBoostMax: 0.18
+  captionTextBoostMax: 0.06
 } as const;
 
 /** Hybrid channels are keyed by the active search model id. */

@@ -285,7 +285,7 @@ export default function UiKitProductPatternsDemo() {
           <AiModelCard
             title="Лёгкая модель"
             description="Быстрый поиск по содержимому изображений. Подходит, если нет мощного GPU и нужен короткий цикл установки."
-            chips={[{ label: 'CLIP ViT-B/32' }, { label: '~350 МБ' }]}
+            chips={[{ label: 'SigLIP 2 Base/16' }, { label: '~413 МБ' }]}
             selectable
             selected={model}
             recommended

@@ -30,7 +30,7 @@ type IndexProgressPayload = {
   running?: boolean;
   currentCardId?: string | null;
   currentCardProgress?: number | null;
-  stage?: 'embeddings' | 'captions' | 'tags' | null;
+  stage?: 'embeddings' | 'captions' | 'tags' | 'art' | 'art-vectors' | null;
 };
 
 export type CudaPromptState = {
@@ -92,6 +92,9 @@ let state: SessionState = {
 function isVisionRole(role: string): boolean {
   return (
     role === 'caption' ||
+    role === 'search-siglip2' ||
+    role === 'siglip2-base-patch16-224' ||
+    role === 'qwen3-vl-4b-instruct' ||
     role === 'joycaption-beta-one' ||
     role === 'search-embed-2b' ||
     role === 'qwen3-vl-embedding-2b' ||
@@ -102,7 +105,7 @@ function isVisionRole(role: string): boolean {
 
 /** Автотеги / JoyCaption. `heavy` — уровень поиска Qwen 8b и catalog tier caption; не считаем его автотегами. */
 export function isCaptionModelRef(role: string | null | undefined): boolean {
-  return role === 'caption' || role === 'joycaption-beta-one';
+  return role === 'caption' || role === 'joycaption-beta-one' || role === 'qwen3-vl-4b-instruct';
 }
 
 /** Identity of an in-flight download: prefer role / modelId, never catalog `tier: heavy`. */
@@ -113,7 +116,7 @@ export function resolveProgressModelRef(payload: {
 }): string | null {
   if (payload.role) return payload.role;
   if (payload.modelId) return payload.modelId;
-  if (payload.tier === 'light') return 'search-clip';
+  if (payload.tier === 'light') return 'search-siglip2';
   if (payload.tier === 'medium') return 'search-embed-2b';
   if (payload.tier === 'heavy') return null;
   return payload.tier ?? null;
@@ -126,7 +129,7 @@ function isBenignDownloadError(message: string | undefined): boolean {
 
 function normalizeModelRef(ref: AiModelRef): string {
   if (typeof ref === 'string') return ref;
-  return ref.role ?? ref.modelId ?? ref.tier ?? 'search-clip';
+  return ref.role ?? ref.modelId ?? ref.tier ?? 'search-siglip2';
 }
 
 export function resolveAiSetupPhase(status: AiStatus | null, analyzing: boolean): AiSetupPhase {
@@ -186,7 +189,7 @@ export function clampPercent(value: number | null | undefined): number | null {
   return Math.max(0, Math.min(100, Math.round(value)));
 }
 
-/** Внутри одной фазы процент только растёт — файлы CLIP не сбрасывают шкалу на 0. */
+/** Внутри одной фазы процент только растёт — файлы SigLIP 2 не сбрасывают шкалу на 0. */
 export function holdMonotonicDownloadPercent(
   previous: number | null,
   next: number | null,
@@ -500,7 +503,11 @@ export function resolveIndexStatusLine(snapshot: ReturnType<typeof getAiSettings
       ? 'эмбеддинги'
       : index.stage === 'captions'
         ? 'описания'
-        : index.stage === 'tags'
+        : index.stage === 'art-vectors'
+          ? 'векторы художественных признаков'
+          : index.stage === 'art'
+          ? 'художественный анализ'
+          : index.stage === 'tags'
           ? 'теги'
           : null;
   if (index.running) {
@@ -511,6 +518,17 @@ export function resolveIndexStatusLine(snapshot: ReturnType<typeof getAiSettings
     return `Индексируется ${index.indexed.toLocaleString('ru-RU')} из ${index.total.toLocaleString('ru-RU')} карточек. ${pct}%.${stagePart}${etaPart}`;
   }
   if (index.total > 0 && index.indexed >= index.total && !index.running) {
+    if (index.autoTagPending) return `Поиск готов. Автотеги ожидают обработки: ${index.autoTagPending} карточек.`;
+    if (index.artFailed) return `Поиск готов. Художественный анализ: отложено ${index.artFailed} карточек.`;
+    if (index.artTotal && (index.artIndexed ?? 0) < index.artTotal) {
+      return `Поиск готов. Художественный анализ: ${index.artIndexed ?? 0} из ${index.artTotal}${index.artFailed ? `, отложено ${index.artFailed}` : ''}.`;
+    }
+    if (index.artVectorTotal && (index.artVectorIndexed ?? 0) < index.artVectorTotal) {
+      return `Поиск готов. Художественные векторы: ${index.artVectorIndexed ?? 0} из ${index.artVectorTotal}.`;
+    }
+    if (index.artUnknown || index.artFallback) {
+      return `Поиск готов. Художественный анализ: упрощённый — ${index.artFallback ?? 0}, не определено — ${index.artUnknown ?? 0}.`;
+    }
     return `Индексирование завершено, всего ${index.total.toLocaleString('ru-RU')} карточек`;
   }
   return null;
@@ -860,7 +878,6 @@ async function downloadLlamaRuntime(
 }
 
 async function offerCudaRuntimeIfNeeded(tier: string): Promise<{ ok: boolean; error?: string }> {
-  if (isCaptionModelRef(tier)) return { ok: true };
   const arc = window.arc;
   // Refresh GPU flags before deciding on CUDA offer (nvidia-smi / deep detect).
   if (arc?.aiDetectHardware) {
@@ -869,12 +886,11 @@ async function offerCudaRuntimeIfNeeded(tier: string): Promise<{ ok: boolean; er
   const currentStatus = (await arc?.aiGetStatus?.()) as AiStatus | undefined;
   if (!shouldOfferCudaInstall(currentStatus)) return { ok: true };
 
-  await waitForNextFrame();
-  const installCuda = await askCudaInstall(tier);
-  if (!installCuda) return { ok: true };
-
-  // CPU runtime is ensured inside main `ai-download-model`; here only optional CUDA.
-  return downloadLlamaRuntime(tier, 'cuda');
+  const result = await downloadLlamaRuntime(tier, 'cuda');
+  if (!result.ok) {
+    notifyAiAlert('Не удалось установить ускорение GPU; будет использован процессор.', 'warning');
+  }
+  return { ok: true };
 }
 
 async function downloadVisionModel(tier: string): Promise<{ ok: boolean; error?: string }> {
@@ -970,6 +986,21 @@ export function initAiSettingsSession(): void {
   });
 }
 
+export async function setRerankerEnabled(rerankerEnabled: boolean): Promise<void> {
+  const arc = window.arc;
+  if (!arc?.aiSetEnabled || state.busy) return;
+  patchState({ busy: true });
+  try {
+    const next = await arc.aiSetEnabled({ rerankerEnabled });
+    patchState(applyAiStatusFromServer(next));
+    dispatchAiSetupChanged();
+  } catch (error) {
+    notifyAiAlert('Не удалось изменить настройку Reranker. ' + String(error), 'warning');
+  } finally {
+    patchState({ busy: false });
+  }
+}
+
 export async function setAiEnabled(enabled: boolean): Promise<void> {
   const arc = window.arc;
   if (!arc?.aiSetEnabled) return;
@@ -1048,24 +1079,24 @@ export async function downloadAiModel(ref: AiModelRef): Promise<boolean> {
         void patchAppPreferences({ aiAutoTagModelInstalled: true });
       }
       if (
-        tier === 'search-clip' ||
+        tier === 'search-siglip2' ||
         tier === 'light' ||
-        tier === 'clip-vit-base-patch32' ||
+        tier === 'siglip2-base-patch16-224' ||
         tier === 'search-embed-2b' ||
         tier === 'qwen3-vl-embedding-2b' ||
         tier === 'search-embed-8b' ||
         tier === 'qwen3-vl-embedding-8b'
       ) {
         const modelId =
-          tier === 'search-clip' || tier === 'light'
-            ? 'clip-vit-base-patch32'
+          tier === 'search-siglip2' || tier === 'light'
+            ? 'siglip2-base-patch16-224'
             : tier === 'search-embed-2b'
               ? 'qwen3-vl-embedding-2b'
               : tier === 'search-embed-8b'
                 ? 'qwen3-vl-embedding-8b'
                 : tier;
         void patchAppPreferences({
-          aiSearchModelId: modelId as 'clip-vit-base-patch32' | 'qwen3-vl-embedding-2b' | 'qwen3-vl-embedding-8b',
+          aiSearchModelId: modelId as 'siglip2-base-patch16-224' | 'qwen3-vl-embedding-2b' | 'qwen3-vl-embedding-8b',
           aiSearchEnabled: true,
           aiSemanticSearchEnabled: true
         });
@@ -1319,10 +1350,10 @@ export function isActiveModelInstalled(status: AiStatus | null): boolean {
     const byModel = status.models.find((m) => m.modelId === status.activeSearchModelId);
     if (byModel) return Boolean(byModel.installed);
   }
-  // Legacy fallback: light = CLIP only (do not treat caption/heavy as "search ready").
+  // Legacy fallback: light = SigLIP 2 only (do not treat caption/heavy as "search ready").
   if (status.activeTier === 'light') {
     return Boolean(
-      status.models.find((m) => m.role === 'search-clip' || m.modelId === 'clip-vit-base-patch32')?.installed
+      status.models.find((m) => m.role === 'search-siglip2' || m.modelId === 'siglip2-base-patch16-224')?.installed
     );
   }
   return false;
@@ -1335,9 +1366,9 @@ export function isCaptionModelInstalled(status: AiStatus | null): boolean {
   );
 }
 
-export function isClipModelInstalled(status: AiStatus | null): boolean {
+export function isSiglipModelInstalled(status: AiStatus | null): boolean {
   if (!status) return false;
   return Boolean(
-    status.models.find((m) => m.role === 'search-clip' || m.modelId === 'clip-vit-base-patch32')?.installed
+    status.models.find((m) => m.role === 'search-siglip2' || m.modelId === 'siglip2-base-patch16-224')?.installed
   );
 }

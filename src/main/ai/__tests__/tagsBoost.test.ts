@@ -32,6 +32,12 @@ describe('computeCaptionTextBoost', () => {
 });
 
 describe('computeTagsBoost (regression)', () => {
+  it('matches whole words across languages and normalizes ё', () => {
+    expect(computeTagsBoost('male', ['female'], 0.12)).toBe(0);
+    expect(computeTagsBoost('чёрные волосы', ['черные волосы'], 0.12)).toBe(0.12);
+    expect(computeCaptionTextBoost('черные волосы', 'Чёрные волосы', 0.18)).toBe(0.18);
+  });
+
   it('still boosts matching tag tokens', () => {
     expect(computeTagsBoost('portrait soft', ['portrait', 'hard light'], 0.12)).toBeGreaterThan(0);
   });

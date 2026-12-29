@@ -25,7 +25,7 @@ describe('sanitizeModelRole', () => {
   it('maps legacy medium to search-embed-2b, not caption', () => {
     expect(sanitizeModelRole('medium')).toBe('search-embed-2b');
     expect(sanitizeModelRole('heavy')).toBe('caption');
-    expect(sanitizeModelRole('light')).toBe('search-clip');
+    expect(sanitizeModelRole('light')).toBe('search-siglip2');
     expect(sanitizeModelRole('search-embed-8b')).toBe('search-embed-8b');
     expect(sanitizeModelRole('qwen3-vl-embedding-2b')).toBe('search-embed-2b');
     expect(sanitizeModelRole('wd-swinv2-tagger-v3')).toBeNull();
@@ -36,14 +36,14 @@ describe('sanitizeModelRole', () => {
 describe('getSupportedSearchModelIds', () => {
   it('requires VRAM for Qwen models, matching recommendation gates', () => {
     expect(getSupportedSearchModelIds(hw({ totalMemoryMb: 16384, estimatedVramMb: null }))).toEqual([
-      'clip-vit-base-patch32'
+      'siglip2-base-patch16-224'
     ]);
     expect(getSupportedSearchModelIds(hw({ totalMemoryMb: 8192, estimatedVramMb: 4096 }))).toEqual([
-      'clip-vit-base-patch32',
+      'siglip2-base-patch16-224',
       'qwen3-vl-embedding-2b'
     ]);
     expect(getSupportedSearchModelIds(hw({ totalMemoryMb: 16384, estimatedVramMb: 10000 }))).toEqual([
-      'clip-vit-base-patch32',
+      'siglip2-base-patch16-224',
       'qwen3-vl-embedding-2b',
       'qwen3-vl-embedding-8b'
     ]);

@@ -45,13 +45,13 @@ export default function SettingsAutoTagPanel() {
     volume,
     onImport,
     createNew,
-    videoCaptionOnImport,
     setEnabled,
     markModelInstalled,
     setVolume,
+    precision,
+    setPrecision,
     setOnImport,
-    setCreateNew,
-    setVideoCaptionOnImport
+    setCreateNew
   } = useSettingsAutoTag();
 
   const isDownloading = isAiDownloading(snapshot);
@@ -60,19 +60,24 @@ export default function SettingsAutoTagPanel() {
   const operationBusy = busy && !indexRunning;
   const disabled = !window.arc || operationBusy;
   const downloadPaused = snapshot.downloadPaused;
-  const canPauseDownload = snapshot.downloadPhase === 'model' || snapshot.downloadPhase == null;
+  const canPauseDownload = false;
   const filesInstalled = isCaptionModelInstalled(status);
   const card = status?.captionModelCard;
   const downloadRole =
     snapshot.downloadTier ?? status?.download?.role ?? status?.download?.modelId ?? null;
   const downloading = isDownloading && isCaptionModelRef(downloadRole);
   const isTesting = isCaptionModelRef(testingTier);
-  const install = status?.models.find((m) => m.role === 'caption' || m.modelId === 'joycaption-beta-one');
+  const install = status?.models.find((m) => m.role === 'caption');
   const updateAvailable = Boolean(install?.updateAvailable);
   const selectable = captionProductInstalled && filesInstalled;
   const unavailableReason = card && !card.supported ? 'Мало RAM' : null;
 
-  const chips = [{ label: 'JoyCaption' }, { label: card?.sizeLabel ?? '~5.5 ГБ' }];
+  const chips = [
+    { label: 'Qwen3-VL-4B-Instruct' },
+    { label: 'WD Tagger' },
+    { label: 'Multilingual E5 Small' },
+    { label: card?.sizeLabel ?? 'до ~5.6 ГБ' }
+  ];
   const optionsRows = buildAiModelCardOptionsRows({
     isTesting,
     disabled,
@@ -119,7 +124,7 @@ export default function SettingsAutoTagPanel() {
                 />
               </div>
 
-              {enabled || downloading ? (
+              {(
                 <>
                   <SettingsSeparator />
                   <div className="arc-settings-ai-tab-block">
@@ -149,7 +154,7 @@ export default function SettingsAutoTagPanel() {
                     </div>
                   </div>
                 </>
-              ) : null}
+              )}
 
               {enabled && selectable ? (
                 <>
@@ -171,31 +176,48 @@ export default function SettingsAutoTagPanel() {
                     <p className="text-m arc-settings-ai-slider-col__hint">{autoTagVolumeHint(volume)}</p>
                   </div>
 
-                  <div className="arc-settings-ai-option-stack">
-                    <SettingsOptionCard
-                      variant="toggle"
-                      label="После импорта и индексации"
-                      description="Назначать подходящие метки после индексации изображений и после импорта видео"
-                      checked={onImport}
+                  <div className="arc-settings-ai-slider-col">
+                    <SectionLabel>Точность сопоставления {precision}%</SectionLabel>
+                    <ValueSlider
+                      size="s"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={precision}
+                      showValue={false}
                       disabled={baseDisabled}
-                      onCheckedChange={(on) => void setOnImport(on)}
+                      formatValue={(v) => `${v}`}
+                      onChange={(value) => void setPrecision(value)}
+                      ariaLabel="Точность сопоставления"
                     />
-                    <SettingsOptionCard
-                      variant="toggle"
-                      label="Создавать новые метки"
-                      description="Несматченные предложения попадают в категорию «Автоматически созданные метки»"
-                      checked={createNew}
-                      disabled={baseDisabled}
-                      onCheckedChange={(on) => void setCreateNew(on)}
-                    />
-                    <SettingsOptionCard
-                      variant="toggle"
-                      label="AI описание видео после импорта"
-                      description="После импорта видео — до трёх кадров и одно описание из суммы подписей JoyCaption"
-                      checked={videoCaptionOnImport}
-                      disabled={baseDisabled}
-                      onCheckedChange={(on) => void setVideoCaptionOnImport(on)}
-                    />
+                    <p className="text-m arc-settings-ai-slider-col__hint">
+                      {precision === 100
+                        ? 'Только точные совпадения с каталогом.'
+                        : 'Чем выше точность, тем ближе по смыслу должна быть метка.'}
+                    </p>
+                  </div>
+
+                  <SettingsSeparator />
+                  <div className="arc-settings-ai-tab-block">
+                    <SectionLabel>Дополнительные настройки</SectionLabel>
+                    <div className="arc-settings-ai-option-stack">
+                      <SettingsOptionCard
+                        variant="toggle"
+                        label="После импорта и индексации"
+                        description="Назначать подходящие метки после индексации изображений и после импорта видео"
+                        checked={onImport}
+                        disabled={baseDisabled}
+                        onCheckedChange={(on) => void setOnImport(on)}
+                      />
+                      <SettingsOptionCard
+                        variant="toggle"
+                        label="Создавать новые метки"
+                        description="Несматченные предложения попадают в категорию «Автоматически созданные метки»"
+                        checked={createNew}
+                        disabled={baseDisabled}
+                        onCheckedChange={(on) => void setCreateNew(on)}
+                      />
+                    </div>
                   </div>
                 </>
               ) : null}

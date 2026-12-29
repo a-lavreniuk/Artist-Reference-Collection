@@ -6,12 +6,19 @@ import {
   llamaServerOffloadKey,
   buildMultimodalEmbeddingInput,
   extractEmbeddingVector,
+  extractEmbeddingBatch,
   formatLlamaServerExitError,
   isLlamaModelLoadingResponse,
   isRecoverableCudaLoadFailure
 } from '../ai/llamaCppBridge';
 
 describe('llama server readiness helpers', () => {
+  it('keeps batched vectors in input order and rejects incomplete or malformed responses', () => {
+    expect(extractEmbeddingBatch({ data: [{ index: 1, embedding: [0, 1] }, { index: 0, embedding: [1, 0] }] }, 2)).toEqual([[1, 0], [0, 1]]);
+    expect(extractEmbeddingBatch({ data: [{ index: 0, embedding: [1] }, { index: 0, embedding: [2] }] }, 2)).toBeNull();
+    expect(extractEmbeddingBatch({ data: [{ index: 0, embedding: [1] }] }, 2)).toBeNull();
+    expect(extractEmbeddingBatch({ data: [{ index: 0, embedding: [Number.NaN] }] }, 1)).toBeNull();
+  });
   it('detects 503 Loading model as still loading', () => {
     const body = '{"error":{"message":"Loading model","type":"unavailable_error","code":503}}';
     expect(isLlamaModelLoadingResponse(503, body)).toBe(true);
@@ -91,12 +98,13 @@ describe('extractEmbeddingVector', () => {
 });
 
 describe('buildMultimodalEmbeddingInput', () => {
+  const formatted = "<|im_start|>system\nRepresent the user's input.<|im_end|>\n<|im_start|>user\n<__media__><|im_end|>\n<|im_start|>assistant\n";
   it('uses prompt_string + raw base64 multimodal_data', () => {
     expect(buildMultimodalEmbeddingInput('<__media__>', 'abc123')).toEqual([
-      { prompt_string: '<__media__>', multimodal_data: ['abc123'] }
+      { prompt_string: formatted, multimodal_data: ['abc123'] }
     ]);
     expect(
       buildMultimodalEmbeddingInput('<__media__>', 'data:image/png;base64,QQ==')
-    ).toEqual([{ prompt_string: '<__media__>', multimodal_data: ['QQ=='] }]);
+    ).toEqual([{ prompt_string: formatted, multimodal_data: ['QQ=='] }]);
   });
 });

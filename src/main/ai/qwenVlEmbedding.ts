@@ -8,6 +8,7 @@ import { resolveModelFilePaths } from './modelManager';
 import {
   embedImageViaServer,
   embedTextViaServer,
+  embedTextBatchViaServer,
   embedTextWithNodeLlama,
   resolveLlamaServerBinary
 } from './llamaCppBridge';
@@ -19,7 +20,7 @@ const TINY_PNG_BASE64 =
 function resolveEmbedEntry(modelId?: string): ModelCatalogEntry {
   if (modelId === 'qwen3-vl-embedding-8b') return MODEL_CATALOG['search-embed-8b'];
   if (modelId === 'qwen3-vl-embedding-2b' || !modelId) return MODEL_CATALOG['search-embed-2b'];
-  if (isSearchModelId(modelId) && SEARCH_ROLE_BY_ID[modelId] !== 'search-clip') {
+  if (isSearchModelId(modelId) && SEARCH_ROLE_BY_ID[modelId] !== 'search-siglip2') {
     return MODEL_CATALOG[SEARCH_ROLE_BY_ID[modelId as SearchModelId]];
   }
   return MODEL_CATALOG['search-embed-2b'];
@@ -67,6 +68,20 @@ export async function embedQwenText(
   }
 
   return embedTextWithNodeLlama(weightsPath, text, resources);
+}
+
+export async function embedQwenTexts(
+  userDataPath: string, texts: string[], resources: AiResourceSettings, modelId?: string
+): Promise<number[][]> {
+  const entry = resolveEmbedEntry(modelId);
+  const { weightsPath, mmprojPath } = resolveModelFilePaths(userDataPath, entry);
+  if (!weightsPath) throw new Error(`Файлы ${entry.label} не найдены`);
+  if (resolveLlamaServerBinary(userDataPath, (resources.gpuLayers ?? 0) > 0)) {
+    return embedTextBatchViaServer(userDataPath, weightsPath, mmprojPath, texts, resources);
+  }
+  const vectors: number[][] = [];
+  for (const text of texts) vectors.push(await embedTextWithNodeLlama(weightsPath, text, resources));
+  return vectors;
 }
 
 export async function testQwenEmbedding(

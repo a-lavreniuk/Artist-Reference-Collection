@@ -1,10 +1,13 @@
 /**
  * Smoke-test AI model stacks.
- * Usage: node scripts/verify-ai-models.mjs [--user-data <path>]
+ * Usage: npm run verify:ai-models -- [--light-only] [--user-data <path>]
  */
 
 import { existsSync } from 'fs';
-import { mkdir, readdir, stat } from 'fs/promises';
+import { createSiglipEncoders } from '../main/ai/siglip2.js';
+import { MODEL_CATALOG as catalog } from '../main/ai/types.js';
+import { hasModelArtifactsOnDisk } from '../main/ai/modelManager.js';
+import { mkdir, stat } from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -47,27 +50,23 @@ async function verifyRuntimeAssetUrls() {
 }
 
 const MODEL_CATALOG = {
-  light: {
-    id: 'clip-vit-base-patch32',
-    hfId: 'Xenova/clip-vit-base-patch32',
-    stack: 'transformers'
-  },
+  light: catalog['search-siglip2'],
   medium: {
-    id: 'qwen3-vl-embedding-2b',
-    hfId: 'DevQuasar/Qwen.Qwen3-VL-Embedding-2B-GGUF',
+    id: catalog['search-embed-2b'].id,
+    hfId: catalog['search-embed-2b'].hfId,
     stack: 'llama-embed',
     files: [
-      'Qwen.Qwen3-VL-Embedding-2B.Q4_K_M.gguf',
+      'Qwen.Qwen3-VL-Embedding-2B.Q6_K.gguf',
       'mmproj-Qwen.Qwen3-VL-Embedding-2B.f16.gguf'
     ]
   },
   heavy: {
-    id: 'joycaption-beta-one',
-    hfId: 'mradermacher/llama-joycaption-beta-one-hf-llava-GGUF',
+    id: catalog.caption.id,
+    hfId: catalog.caption.hfId,
     stack: 'llama-caption',
     files: [
-      'llama-joycaption-beta-one-hf-llava.Q4_K_M.gguf',
-      'llama-joycaption-beta-one-llava-mmproj-model-f16.gguf'
+      'Qwen3-VL-4B-Instruct/Qwen3-VL-4B-Instruct-Q4_K_M.gguf',
+      'Qwen3-VL-4B-Instruct/mmproj-F16.gguf'
     ]
   }
 };
@@ -77,24 +76,8 @@ function parseArgs(argv) {
   const userData =
     userDataIdx >= 0 && argv[userDataIdx + 1]
       ? path.resolve(argv[userDataIdx + 1])
-      : path.join(process.env.APPDATA || '', 'artist-reference-collection');
+      : path.join(process.env.APPDATA || '', 'ARC');
   return { userData };
-}
-
-function tensorToVector(tensor) {
-  const data = Array.isArray(tensor.data) ? tensor.data[0] : tensor.data;
-  return Array.from(data);
-}
-
-async function dirHasOnnxFiles(dir) {
-  if (!existsSync(dir)) return false;
-  const entries = await readdir(dir, { recursive: true });
-  return entries.some((name) => String(name).endsWith('.onnx') || String(name).endsWith('.bin'));
-}
-
-async function isTransformersInstalled(userData, entry) {
-  const dir = path.join(userData, 'models', 'transformers', ...entry.hfId.split('/'));
-  return dirHasOnnxFiles(dir);
 }
 
 async function isLlamaStackInstalled(userData, entry) {
@@ -108,28 +91,13 @@ async function isLlamaStackInstalled(userData, entry) {
   return (entry.files ?? []).length > 0;
 }
 
-async function loadClipEmbedders(hfId, modelsDir) {
-  const t = await import('@xenova/transformers');
-  const { env, pipeline, AutoTokenizer, CLIPTextModelWithProjection } = t;
+async function loadSiglipEmbedders(hfId, modelsDir) {
+  const { env } = await import('@xenova/transformers');
   env.cacheDir = path.join(modelsDir, 'transformers');
-  env.allowLocalModels = true;
-  env.useBrowserCache = false;
-
-  const imagePipe = await pipeline('image-feature-extraction', hfId, { quantized: true });
-  const tokenizer = await AutoTokenizer.from_pretrained(hfId);
-  const textModel = await CLIPTextModelWithProjection.from_pretrained(hfId, { quantized: true });
-
-  return {
-    embedImage: async (imagePath) => {
-      const out = await imagePipe(imagePath, { pooling: 'mean', normalize: true });
-      return tensorToVector(out);
-    },
-    embedText: async (text) => {
-      const inputs = await tokenizer([`a photo of ${text}`], { padding: true, truncation: true });
-      const out = await textModel(inputs);
-      return tensorToVector(out.text_embeds);
-    }
-  };
+  env.allowRemoteModels = false;
+  return createSiglipEncoders(hfId, {
+    revision: MODEL_CATALOG.light.hfRevision, quantized: true, local_files_only: true
+  });
 }
 
 async function makeTestImage(dir) {
@@ -149,7 +117,7 @@ async function verifyLight(modelsDir, testImagePath) {
   const entry = MODEL_CATALOG.light;
   const result = { tier: 'light', label: entry.hfId, ok: false, checks: [] };
   try {
-    const embedders = await loadClipEmbedders(entry.hfId, modelsDir);
+    const embedders = await loadSiglipEmbedders(entry.hfId, modelsDir);
     const textVec = await embedders.embedText('flowers');
     const imageVec = await embedders.embedImage(testImagePath);
     result.checks.push({ name: 'text-embed', ok: textVec.length > 0, dim: textVec.length });
@@ -179,7 +147,7 @@ async function verifyLlamaStack(tier, entry, userData) {
       error: err instanceof Error ? err.message : String(err)
     });
   }
-  result.ok = result.checks.filter((c) => c.name === 'node-llama-cpp').every((c) => c.ok);
+  result.ok = result.checks.every((c) => c.ok);
   return result;
 }
 
@@ -195,12 +163,18 @@ async function main() {
   console.log('');
 
   const installStatus = {
-    light: await isTransformersInstalled(userData, MODEL_CATALOG.light),
+    light: await hasModelArtifactsOnDisk(userData, MODEL_CATALOG.light.role),
     medium: await isLlamaStackInstalled(userData, MODEL_CATALOG.medium),
     heavy: await isLlamaStackInstalled(userData, MODEL_CATALOG.heavy)
   };
   console.log('Installed (detector):', installStatus);
   console.log('');
+
+  if (process.argv.includes('--light-only')) {
+    const result = await verifyLight(modelsDir, testImagePath);
+    console.log(result);
+    process.exit(result.ok ? 0 : 1);
+  }
 
   const runtimeAssets = await verifyRuntimeAssetUrls();
   console.log('--- llama-runtime catalog ---');

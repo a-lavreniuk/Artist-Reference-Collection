@@ -1,5 +1,6 @@
-import { createWriteStream, existsSync } from 'fs';
-import { cp, mkdir, readdir, rm, stat } from 'fs/promises';
+import { createReadStream, createWriteStream, existsSync } from 'fs';
+import { createHash } from 'crypto';
+import { cp, mkdir, readdir, rename, rm, stat } from 'fs/promises';
 import path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
@@ -7,6 +8,7 @@ import { promisify } from 'util';
 import {
   CUDA_CUDART_MARKER_DLL,
   githubReleaseAssetUrl,
+  LLAMA_CUDA_RELEASE,
   LLAMA_CPP_RELEASE,
   LLAMA_RUNTIME_CATALOG,
   resolvePlatformAssetKey,
@@ -17,6 +19,12 @@ import { modelsRootDir } from './modelManager';
 import { readModelManifest, writeModelManifest, type LlamaRuntimeManifestEntry } from './modelManifest';
 
 const execFileAsync = promisify(execFile);
+
+async function verifyCudaArchive(file: string, expected: string): Promise<void> {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
+  if (hash.digest('hex') !== expected) throw new Error('Контрольная сумма CUDA-компонентов не совпадает.');
+}
 
 export function llamaRuntimeRootDir(userDataPath: string): string {
   return path.join(modelsRootDir(userDataPath), 'llama-runtime');
@@ -226,12 +234,12 @@ async function recordRuntimeInstall(userDataPath: string, variant: LlamaRuntimeV
   const entry: LlamaRuntimeManifestEntry = {
     installedAt: new Date().toISOString(),
     bytes,
-    release: LLAMA_CPP_RELEASE
+    release: variant === 'cuda' ? LLAMA_CUDA_RELEASE : LLAMA_CPP_RELEASE
   };
   const prev = manifest.llamaRuntime;
   manifest.llamaRuntime = {
     // Keep top-level for older readers; truth is per-entry release.
-    release: LLAMA_CPP_RELEASE,
+    release: variant === 'cuda' ? LLAMA_CUDA_RELEASE : LLAMA_CPP_RELEASE,
     cpu: variant === 'cpu' ? entry : prev?.cpu,
     cuda: variant === 'cuda' ? entry : prev?.cuda
   };
@@ -244,7 +252,7 @@ export function isLlamaRuntimeReleaseCurrent(
   variant: LlamaRuntimeVariant
 ): boolean {
   const entry = variant === 'cpu' ? manifest.llamaRuntime?.cpu : manifest.llamaRuntime?.cuda;
-  if (entry?.release) return entry.release === LLAMA_CPP_RELEASE;
+  if (entry?.release) return entry.release === (variant === 'cuda' ? LLAMA_CUDA_RELEASE : LLAMA_CPP_RELEASE);
   // Legacy manifests only stamped top-level release after *one* variant install — treat as stale
   // so the other variant (usually CUDA left on an older build) gets re-downloaded.
   return false;
@@ -252,10 +260,13 @@ export function isLlamaRuntimeReleaseCurrent(
 
 async function ensureCudaCudartLibs(
   userDataPath: string,
-  onProgress?: (percent: number, bytes?: LlamaRuntimeProgressBytes) => void
+  onProgress?: (percent: number, bytes?: LlamaRuntimeProgressBytes) => void,
+  destination?: string
 ): Promise<void> {
   if (process.platform !== 'win32') return;
-  if (hasCudaCudartLibs(userDataPath)) {
+  const targetDir = destination ?? llamaRuntimeVariantDir(userDataPath, 'cuda');
+  const hasCudart = () => existsSync(path.join(targetDir, CUDA_CUDART_MARKER_DLL));
+  if (hasCudart()) {
     onProgress?.(100);
     return;
   }
@@ -273,20 +284,20 @@ async function ensureCudaCudartLibs(
   const tempDir = path.join(root, '.tmp-cudart');
   const archivePath = path.join(tempDir, cudart.archive);
   const extractDir = path.join(tempDir, 'extract');
-  const targetDir = llamaRuntimeVariantDir(userDataPath, 'cuda');
 
   await rm(tempDir, { recursive: true, force: true });
   await mkdir(tempDir, { recursive: true });
 
   try {
-    await downloadToFile(githubReleaseAssetUrl(cudart.archive), archivePath, (p, bytes) => {
+    await downloadToFile(githubReleaseAssetUrl(cudart.archive, 'cuda'), archivePath, (p, bytes) => {
       onProgress?.(Math.max(0, Math.min(95, Math.round(p * 0.9))), bytes);
     });
+    await verifyCudaArchive(archivePath, '8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6');
     onProgress?.(92);
     await extractArchive(archivePath, extractDir, cudart.format);
     onProgress?.(96);
     const copied = await copyDllTreeInto(targetDir, extractDir);
-    if (copied < 1 || !hasCudaCudartLibs(userDataPath)) {
+    if (copied < 1 || !hasCudart()) {
       throw new Error('Не удалось установить CUDA-библиотеки (cudart).');
     }
     onProgress?.(100);
@@ -310,8 +321,7 @@ export async function ensureLlamaRuntime(
       onProgress?.(100);
       return;
     }
-    // Wrong/legacy pin (e.g. CUDA still b8390 while catalog is b8466) — replace this folder only.
-    await rm(llamaRuntimeVariantDir(userDataPath, variant), { recursive: true, force: true });
+    // Keep the installed version until its replacement has downloaded and passed validation.
   }
 
   // Server already present for this release, but cudart missing — only fetch redistributable.
@@ -325,8 +335,7 @@ export async function ensureLlamaRuntime(
       await ensureCudaCudartLibs(userDataPath, onProgress);
       return;
     }
-    // Unknown/legacy CUDA build without a per-variant pin — replace fully (not only cudart).
-    await rm(llamaRuntimeVariantDir(userDataPath, 'cuda'), { recursive: true, force: true });
+    // Unknown/legacy CUDA build: prepare a complete replacement before switching.
   }
 
   const platformKey = resolvePlatformAssetKey();
@@ -345,15 +354,20 @@ export async function ensureLlamaRuntime(
   const archivePath = path.join(tempDir, asset.archive);
   const extractDir = path.join(tempDir, 'extract');
   const targetDir = llamaRuntimeVariantDir(userDataPath, variant);
+  const stagedDir = path.join(tempDir, 'ready');
+  const backupDir = path.join(tempDir, 'previous');
 
+  if (existsSync(backupDir)) throw new Error('Предыдущая версия среды сохранена в папке восстановления; автоматическая замена остановлена.');
   await rm(tempDir, { recursive: true, force: true });
   await mkdir(tempDir, { recursive: true });
 
+  let keepRecovery = false;
   try {
     const serverProgressScale = variant === 'cuda' ? 0.55 : 1;
-    await downloadToFile(githubReleaseAssetUrl(asset.archive), archivePath, (p, bytes) => {
+    await downloadToFile(githubReleaseAssetUrl(asset.archive, variant), archivePath, (p, bytes) => {
       onProgress?.(Math.max(0, Math.min(90, Math.round(p * serverProgressScale))), bytes);
     });
+    if (variant === 'cuda') await verifyCudaArchive(archivePath, '6a09cb16ca2faecd9495eb6e4f4261b31c22ee666a5740a17f18990c5e1ff39b');
     onProgress?.(variant === 'cuda' ? 52 : 90);
     await extractArchive(archivePath, extractDir, asset.format);
     onProgress?.(variant === 'cuda' ? 56 : 95);
@@ -363,21 +377,22 @@ export async function ensureLlamaRuntime(
       throw new Error('llama-server не найден в архиве.');
     }
 
-    await rm(targetDir, { recursive: true, force: true });
-    await mkdir(targetDir, { recursive: true });
-    await copyRuntimePayload(path.dirname(serverPath), targetDir);
+    await mkdir(stagedDir, { recursive: true });
+    await copyRuntimePayload(path.dirname(serverPath), stagedDir);
 
-    if (!(await isServerBinaryPresent(userDataPath, variant))) {
+    const stagedServer = await stat(path.join(stagedDir, serverBinaryName())).catch(() => null);
+    if (!stagedServer?.isFile() || stagedServer.size <= 1024) {
       throw new Error('Не удалось установить llama-server.');
     }
 
     if (variant === 'cuda') {
       await ensureCudaCudartLibs(userDataPath, (p, bytes) => {
         onProgress?.(56 + Math.round((p / 100) * 42), bytes);
-      });
+      }, stagedDir);
     }
 
-    if (!(await isLlamaRuntimeInstalled(userDataPath, variant))) {
+    if (variant === 'cuda' && process.platform === 'win32' &&
+        (!existsSync(path.join(stagedDir, 'ggml-cuda.dll')) || !existsSync(path.join(stagedDir, CUDA_CUDART_MARKER_DLL)))) {
       throw new Error(
         variant === 'cuda'
           ? 'Не удалось установить CUDA-среду (llama-server + библиотеки).'
@@ -385,10 +400,22 @@ export async function ensureLlamaRuntime(
       );
     }
 
-    await recordRuntimeInstall(userDataPath, variant);
+    const hadPrevious = existsSync(targetDir);
+    if (hadPrevious) await rename(targetDir, backupDir);
+    try {
+      await rename(stagedDir, targetDir);
+      await recordRuntimeInstall(userDataPath, variant);
+    } catch (error) {
+      await rm(targetDir, { recursive: true, force: true });
+      if (hadPrevious) {
+        try { await rename(backupDir, targetDir); }
+        catch { keepRecovery = true; }
+      }
+      throw error;
+    }
     onProgress?.(100);
   } finally {
-    await rm(tempDir, { recursive: true, force: true });
+    if (!keepRecovery) await rm(tempDir, { recursive: true, force: true });
   }
 }
 
@@ -397,6 +424,7 @@ export async function deleteLlamaRuntimeIfUnused(userDataPath: string): Promise<
   if (await isModelInstalled(userDataPath, 'caption')) return;
   if (await isModelInstalled(userDataPath, 'search-embed-2b')) return;
   if (await isModelInstalled(userDataPath, 'search-embed-8b')) return;
+  if (await isModelInstalled(userDataPath, 'search-siglip2')) return;
 
   await rm(llamaRuntimeRootDir(userDataPath), { recursive: true, force: true });
   const manifest = await readModelManifest(userDataPath);
@@ -409,15 +437,17 @@ export async function getLlamaRuntimeStatus(userDataPath: string): Promise<{
   cudaInstalled: boolean;
   release: string;
 }> {
+  const manifest = await readModelManifest(userDataPath);
   return {
     cpuInstalled: await isLlamaRuntimeInstalled(userDataPath, 'cpu'),
     cudaInstalled: await isLlamaRuntimeInstalled(userDataPath, 'cuda'),
-    release: LLAMA_CPP_RELEASE
+    release: manifest.llamaRuntime?.cuda?.release ?? manifest.llamaRuntime?.cpu?.release ?? LLAMA_CPP_RELEASE
   };
 }
 
 export async function needsLlamaRuntimeReleaseUpdate(userDataPath: string): Promise<boolean> {
   const manifest = await readModelManifest(userDataPath);
   if (!manifest.llamaRuntime) return false;
-  return manifest.llamaRuntime.release !== LLAMA_CPP_RELEASE;
+  return (await isLlamaRuntimeInstalled(userDataPath, 'cpu') && !isLlamaRuntimeReleaseCurrent(manifest, 'cpu')) ||
+    (await isLlamaRuntimeInstalled(userDataPath, 'cuda') && !isLlamaRuntimeReleaseCurrent(manifest, 'cuda'));
 }

@@ -46,6 +46,9 @@ export function registerAiTools(ctx: McpRegisterContext): void {
             })),
             proposedNew: result.proposedNew,
             candidates: result.candidates,
+            sources: result.sources,
+            warnings: result.warnings,
+            ambiguous: result.ambiguous,
             tagIds: result.tagIds
           };
         })

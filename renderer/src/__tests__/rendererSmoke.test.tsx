@@ -282,6 +282,7 @@ describe('renderer UI smoke', () => {
     });
   });
 
+
   it('SettingsAiSearchPanel renders without throw', () => {
     withBrowserWindowStub(() => {
       patchAiSettingsSnapshotForTests({
@@ -302,9 +303,9 @@ describe('renderer UI smoke', () => {
             gpuName: null,
             estimatedVramMb: null,
             recommendedTier: 'light',
-            recommendedSearchModelId: 'clip-vit-base-patch32'
+            recommendedSearchModelId: 'siglip2-base-patch16-224'
           },
-          supportedSearchModelIds: ['clip-vit-base-patch32'],
+          supportedSearchModelIds: ['siglip2-base-patch16-224'],
           supportedTiers: ['light'],
           searchModelCards: [],
           captionModelCard: {
@@ -320,8 +321,11 @@ describe('renderer UI smoke', () => {
           resources: { threads: 4, gpuLayers: 0, maxRamMb: 4096 },
           resourcePreset: 50,
           searchStrictness: 50,
+          rerankerEnabled: false,
+          rerankerInstalled: false,
           autoTagEnabled: false,
           autoTagVolume: 50,
+          autoTagPrecision: 50,
           autoTagCatalogMode: 'reuse',
           autoTagOnImport: false,
           index: {

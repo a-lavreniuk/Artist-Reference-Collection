@@ -20,7 +20,7 @@ function ratioFromProgress(raw: number): number {
 }
 
 /**
- * CLIP / transformers качает несколько файлов, каждый со своим 0–100.
+ * SigLIP 2 / transformers качает несколько файлов, каждый со своим 0–100.
  * Складываем байты и не даём общему проценту падать.
  */
 export function createHfDownloadProgressAggregator(estimatedBytes: number): {

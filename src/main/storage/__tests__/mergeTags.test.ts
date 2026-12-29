@@ -157,6 +157,27 @@ describe.skipIf(!sqliteOk)('mergeTagsInStorage', () => {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   });
 
+  it('keeps auto assignments through merge and undo, with manual matches taking precedence', async () => {
+    seedLibrary({ 'card-a': ['src-1'], 'card-b': ['target', 'src-1'] });
+    const db = childDb();
+    try {
+      db.exec('ALTER TABLE card_tags ADD COLUMN automatic INTEGER NOT NULL DEFAULT 0');
+      db.exec("UPDATE card_tags SET automatic = 1 WHERE tag_id = 'src-1'");
+      for (const id of ['card-a', 'card-b']) {
+        const file = path.join(LIB_PATH(), 'cards', id, 'Meta', 'card.json');
+        const card = JSON.parse(fs.readFileSync(file, 'utf8'));
+        fs.writeFileSync(file, JSON.stringify({ ...card, automaticTagIds: ['src-1'] }));
+      }
+      const sources = () => db.prepare('SELECT automatic FROM card_tags ORDER BY card_id, tag_id').pluck().all();
+      const undo = await mergeTagsInStorage({ targetTagId: 'target', sourceTagIds: ['src-1'], targetMetadata: { name: 'Синий' } });
+      expect(sources()).toEqual([1, 0]);
+      await undoMergeTagsInStorage(undo);
+      expect(sources()).toEqual([1, 1, 0]);
+    } finally {
+      db.close();
+    }
+  });
+
   it('remaps card links, removes source tags and keeps the target category', async () => {
     seedLibrary({
       'card-a': ['src-1'],

@@ -6,7 +6,6 @@ import {
   getSupportedSearchModelIds,
   getSupportedTiers,
   isSearchModelSupported,
-  isTierSupported
 } from './ai/hardware';
 import {
   cancelIdleIndexing,
@@ -27,6 +26,7 @@ import {
 import {
   cancelModelDownloadInWorker,
   downloadModelInWorker,
+  embedTagInWorker,
   getModelsDir,
   pauseModelDownloadInWorker,
   resumeModelDownloadInWorker,
@@ -56,9 +56,13 @@ import {
   isDownloadAbortError
 } from './ai/downloadGguf';
 import { verifyHeavyGgufLoad } from './ai/heavyModelVerify';
+import { deleteReranker, installReranker, hasReranker } from './ai/reranker';
+import { deleteTagEncoder, hasAutoTagDependencies, installAutoTagDependencies } from './ai/autoTagBundle';
+import { cancelWdInstall, deleteWdModel } from './ai/wdTagger';
 import { runAiSearch } from './ai/aiSearchService';
-import { ensureLightClipForHybrid, isQwenSearchModel } from './ai/aiEmbeddingService';
-import { testJoyCaptionLoad } from './ai/joyCaption';
+import { isQwenSearchModel } from './ai/aiEmbeddingService';
+import { resolveQwenTags, verifyQwenTags } from './ai/qwenTags';
+import { testQwenCaptionLoad } from './ai/qwenCaption';
 import { testQwenEmbedding } from './ai/qwenVlEmbedding';
 import { shutdownLlamaBridge } from './ai/llamaCppBridge';
 import {
@@ -75,6 +79,7 @@ import {
   readModelManifest,
   recordInstalledModel
 } from './ai/modelManifest';
+import { clearAiResultsCache } from './ai/aiResultsCache';
 import { clearAiSearchCache } from './ai/semanticSearch';
 import {
   searchCardsBySimilarImage,
@@ -84,15 +89,17 @@ import {
 import { allowMediaStagingPaths } from './media/mediaStagingTokens';
 import type { ListCardsParams } from './storage/types';
 import type { AiSearchResult, AiStatus, ModelRole, SearchModelId } from './ai/types';
-import { MODEL_CATALOG, MODEL_ROLES, SEARCH_MODEL_IDS, SEARCH_ROLE_BY_ID, usesLlamaStack } from './ai/types';
+import { MODEL_CATALOG, MODEL_ROLES, SEARCH_MODEL_IDS, SEARCH_ROLE_BY_ID } from './ai/types';
 import { readLibraryRootFromDisk } from './libraryRootConfig';
-import { getCardByIdFromDb, rowToCardRecord } from './storage/libraryStorage';
+import { sanitizeListCardsParams } from './storage/listCardsParams';
+import { gallerySearchScope, getCardByIdFromDb, rowToCardRecord } from './storage/libraryStorage';
 import { ensureLibraryReady } from './storage/libraryStorage';
 import { countEmbeddingsForModel, countHybridEmbeddingsForModel } from './storage/cardEmbeddings';
 import { openLibraryDb } from './storage/db';
 
 let ipcRegistered = false;
 let downloadingRole: ModelRole | null = null;
+let bundleCancelled = false;
 let modelTestInFlight = false;
 let downloadPercent: number | null = null;
 let downloadPhase: 'runtime' | 'model' | 'finalize' | null = null;
@@ -219,6 +226,10 @@ function broadcastDownloadComplete(role: ModelRole): void {
   broadcast('arc:ai-download-complete', { role, modelId: MODEL_CATALOG[role].id, tier: MODEL_CATALOG[role].tier });
 }
 
+async function hasQwenSearch(userData: string): Promise<boolean> {
+  return (await isModelInstalled(userData, 'search-embed-2b')) || isModelInstalled(userData, 'search-embed-8b');
+}
+
 function resolveRoleFromPayload(raw: unknown): ModelRole {
   if (raw && typeof raw === 'object') {
     const o = raw as { role?: unknown; modelId?: unknown; tier?: unknown };
@@ -227,7 +238,7 @@ function resolveRoleFromPayload(raw: unknown): ModelRole {
   }
   const byRaw = sanitizeModelRole(raw);
   if (byRaw) return byRaw;
-  return 'search-clip';
+  throw new Error('Неизвестная модель.');
 }
 
 function createFinalizeProgress(role: ModelRole, silent = false) {
@@ -278,7 +289,6 @@ async function finalizeModelInstall(
   entry: ReturnType<typeof getModelEntry>,
   modelId: string,
   options?: {
-    withHybridClip?: boolean;
     setActiveSearch?: boolean;
     silentProgress?: boolean;
     onComplete?: () => void | Promise<void>;
@@ -287,20 +297,7 @@ async function finalizeModelInstall(
   const progress = createFinalizeProgress(role, options?.silentProgress);
   let cursor = 0;
 
-  if (options?.withHybridClip) {
-    await progress.run(cursor, 55, async (sub) => {
-      await ensureLightClipForHybrid(
-        (info) => {
-          const raw = typeof info === 'number' ? info : info.percent;
-          sub(raw);
-        },
-        { allowDownload: true }
-      );
-    });
-    cursor = 55;
-  }
-
-  const recordEnd = options?.withHybridClip ? cursor + 25 : 60;
+  const recordEnd = 60;
   await progress.run(cursor, recordEnd, async () => {
     await recordInstalledModel(userData, role, entry, entry.hfRevision ?? 'main');
   });
@@ -327,49 +324,9 @@ async function finalizeModelInstall(
   });
 }
 
-/**
- * Файлы JoyCaption для hybrid-поиска Средней/Тяжёлой: тот же прогресс, роль карточки поиска не меняется.
- */
-async function downloadCaptionFilesIfNeeded(
-  userData: string,
-  ownerRole: ModelRole,
-  mapToUpperBand: boolean
-): Promise<void> {
-  if (await isModelInstalled(userData, 'caption')) {
-    logAiModel('JoyCaption для Qwen не нужна — уже в manifest', { ownerRole, mapToUpperBand });
-    return;
-  }
-  if (await hasModelArtifactsOnDisk(userData, 'caption')) {
-    logAiModel('JoyCaption для Qwen не качаем — файлы уже на диске', { ownerRole, mapToUpperBand });
-    return;
-  }
-
-  const hardware = detectHardware();
-  const captionEntry = getModelEntry('caption');
-  if (!isRoleSupportedByHardware(hardware, 'caption', captionEntry)) {
-    logAiModel('JoyCaption для Qwen пропущена — мало RAM', { ownerRole });
-    return;
-  }
-  logAiModel('JoyCaption качается вместе с моделью поиска', { ownerRole, mapToUpperBand });
-
-  const report = (percentOrInfo: number | import('./ai/downloadGguf').DownloadProgressInfo) => {
-    const info = typeof percentOrInfo === 'number' ? { percent: percentOrInfo } : percentOrInfo;
-    const percent = mapToUpperBand ? mapPercentToRange(info.percent, 50, 100) : (clampPercent(info.percent) ?? 0);
-    broadcastDownloadProgress(ownerRole, percent, 'model', {
-      received: info.bytesReceived,
-      total: info.bytesTotal
-    });
-  };
-
-  if (mapToUpperBand) broadcastDownloadProgress(ownerRole, 50, 'model');
-  await downloadGgufModel(userData, captionEntry, report);
-  if (!(await hasModelArtifactsOnDisk(userData, 'caption'))) {
-    throw new Error('Файлы модели не найдены после загрузки. Попробуйте ещё раз.');
-  }
-}
-
 async function finalizeCaptionIfPresent(userData: string): Promise<void> {
-  if (await isModelInstalled(userData, 'caption')) return;
+  const manifest = await readModelManifest(userData);
+  if (manifest.caption?.modelId === MODEL_CATALOG.caption.id && await isModelInstalled(userData, 'caption')) return;
   if (!(await hasModelArtifactsOnDisk(userData, 'caption'))) return;
   const entry = getModelEntry('caption');
   await finalizeModelInstall('caption', userData, entry, entry.id, {
@@ -377,14 +334,6 @@ async function finalizeCaptionIfPresent(userData: string): Promise<void> {
     silentProgress: true,
     onComplete: () => scheduleIdleIndexing()
   });
-}
-
-async function qwenStillInstalled(userData: string, exceptRole?: ModelRole): Promise<boolean> {
-  for (const role of ['search-embed-2b', 'search-embed-8b'] as const) {
-    if (role === exceptRole) continue;
-    if (await isModelInstalled(userData, role)) return true;
-  }
-  return false;
 }
 
 function mapModelFileLockError(err: unknown): Error {
@@ -490,7 +439,7 @@ function isRoleSupportedByHardware(
   role: ModelRole,
   entry: ReturnType<typeof getModelEntry>
 ): boolean {
-  if (role === 'caption') return isTierSupported(hardware, 'heavy');
+  if (role === 'caption') return hardware.totalMemoryMb >= entry.minRamMb;
   return isSearchModelSupported(hardware, entry.id as SearchModelId);
 }
 
@@ -517,16 +466,27 @@ export async function buildAiStatus(): Promise<AiStatus> {
   const supportedTiers = getSupportedTiers(hardware);
   const index = await getIndexStatus();
   const userData = app.getPath('userData');
+  const manifest = await readModelManifest(userData);
+  if (resolveQwenTags(userData) && manifest.caption?.modelId !== MODEL_CATALOG.caption.id) {
+    await recordInstalledModel(userData, 'caption', MODEL_CATALOG.caption, MODEL_CATALOG.caption.hfRevision ?? 'main');
+  }
   const models = await listModelInstallStatuses(userData, downloadingRole, downloadPercent);
+  const tagBundleReady = await hasAutoTagDependencies(userData);
+  const rerankerReady = await hasReranker(userData);
+  for (const model of models) if (model.role === 'caption') model.installed = model.installed && tagBundleReady;
+  for (const model of models) if (model.role !== 'caption') {
+    model.installed = model.installed && rerankerReady && (!isQwenSearchRole(model.role) || Boolean(resolveQwenTags(userData)));
+  }
   const llamaRuntime = await getLlamaRuntimeStatus(userData);
   const searchEnabled = prefs.aiSearchEnabled || prefs.aiSemanticSearchEnabled;
-  const setupReady = searchEnabled && (await hasAnyInstalledSearchModel(userData));
 
-  const searchModelCards = (['search-clip', 'search-embed-2b', 'search-embed-8b'] as ModelRole[]).map((role) =>
+
+  const searchModelCards = (['search-siglip2', 'search-embed-2b', 'search-embed-8b'] as ModelRole[]).map((role) =>
     toModelCard(role, hardware)
   );
   const captionModelCard = toModelCard('caption', hardware);
   const activeSearchId = getActiveSearchModelId() ?? prefs.aiSearchModelId;
+  const setupReady = searchEnabled && models.some(model => model.modelId === activeSearchId && model.installed);
   const activeTier =
     activeSearchId === 'qwen3-vl-embedding-8b' || activeSearchId === 'qwen3-vl-embedding-2b'
       ? ('heavy' as const)
@@ -550,8 +510,13 @@ export async function buildAiStatus(): Promise<AiStatus> {
     },
     resourcePreset: prefs.aiResourcePreset,
     searchStrictness: prefs.aiSearchStrictness,
+    rerankerEnabled: prefs.aiRerankerEnabled,
+    rerankerInstalled: rerankerReady,
     autoTagEnabled: prefs.aiAutoTagEnabled,
     autoTagVolume: prefs.aiAutoTagVolume,
+    autoTagQwenAvailable: Boolean(resolveQwenTags(userData)),
+    autoTagQwen: prefs.aiAutoTagQwen,
+    autoTagPrecision: prefs.aiAutoTagPrecision,
     autoTagCatalogMode: prefs.aiAutoTagCatalogMode,
     autoTagOnImport: prefs.aiAutoTagOnImport,
     index,
@@ -575,7 +540,6 @@ export async function buildAiStatus(): Promise<AiStatus> {
 export function registerAiIpc(): void {
   if (ipcRegistered) return;
   ipcRegistered = true;
-
   ipcMain.handle('arc:ai-get-status', async () => buildAiStatus());
   ipcMain.handle('arc:ai-get-index-status', async () => getIndexStatus());
   ipcMain.handle('arc:ai-detect-hardware', async () => detectHardware({ force: true }));
@@ -587,8 +551,10 @@ export function registerAiIpc(): void {
     const userData = app.getPath('userData');
     await ensureModelsDirs(userData);
     try {
-      await ensureLlamaRuntime(userData, variant, (percent, llamaBytes) => {
-        broadcastDownloadProgress(role, clampPercent(percent) ?? 0, 'runtime', llamaBytes);
+      await withLlamaFilesUnlocked(async () => {
+        await ensureLlamaRuntime(userData, variant, (percent, llamaBytes) => {
+          broadcastDownloadProgress(role, clampPercent(percent) ?? 0, 'runtime', llamaBytes);
+        });
       });
       return { ok: true as const, variant };
     } catch (err) {
@@ -598,7 +564,7 @@ export function registerAiIpc(): void {
     }
   });
 
-  ipcMain.handle('arc:ai-download-model', async (_e, payloadRaw: unknown) => {
+  const downloadModelHandler = async (_e: Electron.IpcMainInvokeEvent | null, payloadRaw: unknown) => {
     const role = resolveRoleFromPayload(payloadRaw);
     const hardware = detectHardware();
     const entry = getModelEntry(role);
@@ -610,6 +576,7 @@ export function registerAiIpc(): void {
     if (busy) return busy;
 
     downloadingRole = role;
+    bundleCancelled = false;
     resetDownloadTracking(0);
     // Сброс зависшего abort/pause после ошибки предыдущей загрузки.
     cancelGgufDownload();
@@ -620,10 +587,30 @@ export function registerAiIpc(): void {
       const userData = app.getPath('userData');
       await ensureModelsDirs(userData);
 
-      const needsLlama = usesLlamaStack(entry.stack);
+      const checkCancelled = () => { if (bundleCancelled) throw new Error('Загрузка отменена'); };
+      if (role === 'caption') {
+        await ensureVisionRuntimeProgress(userData, role, false);
+        checkCancelled();
+        if (!(await hasModelArtifactsOnDisk(userData, 'caption'))) {
+          await downloadGgufModel(userData, entry, info => broadcastDownloadProgress(role, mapPercentToRange(info.percent, 0, 65), 'model'));
+        } else broadcastDownloadProgress(role, 65, 'model');
+        checkCancelled();
+        if (!(await hasModelArtifactsOnDisk(userData, 'caption'))) throw new Error('Файлы Qwen загружены не полностью.');
+        if (!(await verifyQwenTags(userData))) throw new Error('Контрольная сумма Qwen не совпадает. Переустановите комплект автотегов.');
+        await installAutoTagDependencies(userData, (part, percent) => {
+          const value = part === 'wd' ? mapPercentToRange(percent ?? 0, 65, 94) : mapPercentToRange(percent ?? 0, 94, 99);
+          broadcastDownloadProgress(role, value, 'model');
+        }, () => bundleCancelled);
+        checkCancelled();
+        await finalizeModelInstall(role, userData, entry, entry.id, { onComplete: () => scheduleIdleIndexing() });
+        await writeAppPreferences({ aiAutoTagModelInstalled: true, aiAutoTagQwen: true, aiAutoTagWd: true });
+        return { ok: true as const, modelId: entry.id, role, tier: entry.tier };
+      }
+
+      const needsLlama = true; // The reranker needs llama-server for every search level.
       const needsFileDownload = entry.stack !== 'transformers';
       const bundleCaption = await qwenShouldBundleCaption(userData, role);
-      if (role === 'caption' || isQwenSearchRole(role)) {
+      if (isQwenSearchRole(role)) {
         await logCaptionTrace(userData, 'старт установки', {
           role,
           bundleCaption,
@@ -632,7 +619,7 @@ export function registerAiIpc(): void {
       }
       const report = (percentOrInfo: number | import('./ai/downloadGguf').DownloadProgressInfo) => {
         const info = typeof percentOrInfo === 'number' ? { percent: percentOrInfo } : percentOrInfo;
-        const percent = bundleCaption ? mapPercentToRange(info.percent, 0, 50) : (clampPercent(info.percent) ?? 0);
+        const percent = mapPercentToRange(info.percent, 0, 50);
         broadcastDownloadProgress(role, percent, 'model', {
           received: info.bytesReceived,
           total: info.bytesTotal
@@ -650,7 +637,7 @@ export function registerAiIpc(): void {
         const artifactsReady = await hasModelArtifactsOnDisk(userData, role);
         if (artifactsReady) {
           logAiModel('файлы модели уже на диске — HTTP-скачивание пропускаем', { role });
-          broadcastDownloadProgress(role, 100, 'model');
+          broadcastDownloadProgress(role, 50, 'model');
         } else {
           logAiModel('файлов модели нет — качаем GGUF', { role, modelId: entry.id });
           broadcastDownloadProgress(role, 0, 'model');
@@ -660,27 +647,34 @@ export function registerAiIpc(): void {
           return { ok: false as const, error: 'Файлы модели не найдены после загрузки. Попробуйте ещё раз.' };
         }
         if (isQwenSearchRole(role)) {
-          await downloadCaptionFilesIfNeeded(userData, role, bundleCaption);
+          const caption = getModelEntry('caption');
+          if (!(await hasModelArtifactsOnDisk(userData, 'caption'))) {
+            await downloadGgufModel(userData, caption, info => broadcastDownloadProgress(role, mapPercentToRange(info.percent, 50, 75), 'model'));
+          }
+          if (!(await hasModelArtifactsOnDisk(userData, 'caption'))) throw new Error('Файлы Qwen для поиска загружены не полностью.');
+          if (!(await verifyQwenTags(userData))) throw new Error('Контрольная сумма Qwen не совпадает. Переустановите модель.');
+          await finalizeCaptionIfPresent(userData);
         }
+        checkCancelled();
+        await installReranker(userData, percent => broadcastDownloadProgress(role, mapPercentToRange(percent, 75, 99), 'model'));
+        checkCancelled();
         await finalizeModelInstall(role, userData, entry, entry.id, {
-          withHybridClip: false,
           onComplete: () => scheduleIdleIndexing()
         });
-        if (role === 'caption') {
-          await writeAppPreferences({ aiAutoTagModelInstalled: true });
-        }
         if (isQwenSearchRole(role)) {
           await finalizeCaptionIfPresent(userData);
         }
-        if (role === 'caption' || isQwenSearchRole(role)) {
+        if (isQwenSearchRole(role)) {
           await logCaptionTrace(userData, 'установка завершена', { role });
         }
         return { ok: true as const, modelId: entry.id, role, tier: entry.tier };
       }
 
       let result: { modelId: string };
+      await ensureVisionRuntimeProgress(userData, role, false);
+      checkCancelled();
       if (await hasModelArtifactsOnDisk(userData, role)) {
-        broadcastDownloadProgress(role, 100, 'model');
+        broadcastDownloadProgress(role, 50, 'model');
         result = { modelId: entry.id };
       } else {
         broadcastDownloadProgress(role, 0, 'model');
@@ -694,6 +688,9 @@ export function registerAiIpc(): void {
       if (!(await hasModelArtifactsOnDisk(userData, role))) {
         return { ok: false as const, error: 'Файлы модели не найдены после загрузки. Попробуйте ещё раз.' };
       }
+      checkCancelled();
+      await installReranker(userData, percent => broadcastDownloadProgress(role, mapPercentToRange(percent, 75, 99), 'model'));
+      checkCancelled();
       await finalizeModelInstall(role, userData, entry, result.modelId, {
         onComplete: () => scheduleIdleIndexing()
       });
@@ -707,7 +704,8 @@ export function registerAiIpc(): void {
       downloadingRole = null;
       resetDownloadTracking();
     }
-  });
+  };
+  ipcMain.handle('arc:ai-download-model', downloadModelHandler);
 
   ipcMain.handle('arc:ai-delete-model', async (_e, payloadRaw: unknown) => {
     const role = resolveRoleFromPayload(payloadRaw);
@@ -723,19 +721,20 @@ export function registerAiIpc(): void {
         await writeAppPreferences({
           aiAutoTagModelInstalled: false
         });
-        const keepCaptionFiles = shouldKeepSharedCaptionFiles(await qwenStillInstalled(userData), false);
-        if (keepCaptionFiles) {
-          logAiModel('удаление автотегов: файлы оставлены — Qwen ещё установлен');
-          await logCaptionTrace(userData, 'удаление автотегов: после', { keptSharedFiles: true });
-          return buildAiStatus();
-        }
+        const keepCaptionFiles = await hasQwenSearch(userData);
         await withLlamaFilesUnlocked(async () => {
-          await deleteInstalledModel(userData, 'caption');
-          await clearRoleManifest(userData, 'caption');
-          await deleteLlamaRuntimeIfUnused(userData);
+          shutdownAiWorker();
+          resetWorkerReadyState();
+          await deleteWdModel(userData);
+          await deleteTagEncoder(userData);
+          if (!keepCaptionFiles) {
+            await deleteInstalledModel(userData, 'caption');
+            await clearRoleManifest(userData, 'caption');
+            await deleteLlamaRuntimeIfUnused(userData);
+          }
         });
         clearAiSearchCache();
-        await logCaptionTrace(userData, 'удаление автотегов: после', { keptSharedFiles: false });
+        await logCaptionTrace(userData, 'удаление автотегов: после', { keptSharedFiles: keepCaptionFiles });
         return buildAiStatus();
       }
 
@@ -746,7 +745,7 @@ export function registerAiIpc(): void {
         if (isQwenSearchRole(role)) {
           const prefsAfter = await readAppPreferences();
           const keepCaption = shouldKeepSharedCaptionFiles(
-            await qwenStillInstalled(userData),
+            await hasQwenSearch(userData),
             prefsAfter.aiAutoTagModelInstalled === true
           );
           if (!keepCaption) {
@@ -755,15 +754,13 @@ export function registerAiIpc(): void {
           }
         }
 
-        if (role !== 'search-clip' && usesLlamaStack(getModelEntry(role).stack)) {
+        if (!(await hasAnyInstalledSearchModel(userData))) {
+          await deleteReranker(userData);
           await deleteLlamaRuntimeIfUnused(userData);
         }
       };
-      if (usesLlamaStack(getModelEntry(role).stack)) {
-        await withLlamaFilesUnlocked(removeSearchModel);
-      } else {
-        await removeSearchModel();
-      }
+      // All three search bundles share the llama-backed reranker.
+      await withLlamaFilesUnlocked(removeSearchModel);
       const prefs = await readAppPreferences();
       if (prefs.aiSearchModelId === MODEL_CATALOG[role].id) {
         setActiveSearchModel(null);
@@ -798,8 +795,10 @@ export function registerAiIpc(): void {
   });
 
   ipcMain.handle('arc:ai-cancel-download', async () => {
+    bundleCancelled = true;
     cancelModelDownloadInWorker();
     cancelGgufDownload();
+    cancelWdInstall();
     return { ok: true as const };
   });
 
@@ -832,74 +831,17 @@ export function registerAiIpc(): void {
     const alreadyPaused = isIndexingPaused();
     cancelIdleIndexing();
     pauseIndexing();
-    downloadingRole = role;
-    resetDownloadTracking(0);
-
     try {
       await shutdownLlamaBridge();
       await waitForIndexingLoopIdle();
       await deleteInstalledModel(userData, role);
       await clearRoleManifest(userData, role);
-
-      const prefs = await readAppPreferences();
-      const modelsDir = getModelsDir();
-      await ensureModelsDirs(userData);
-      const bundleCaption = await qwenShouldBundleCaption(userData, role);
-
-      broadcastDownloadProgress(role, 0, usesLlamaStack(entry.stack) ? 'runtime' : 'model');
-
-      const report = (percentOrInfo: number | import('./ai/downloadGguf').DownloadProgressInfo) => {
-        const info = typeof percentOrInfo === 'number' ? { percent: percentOrInfo } : percentOrInfo;
-        const percent = bundleCaption ? mapPercentToRange(info.percent, 0, 50) : (clampPercent(info.percent) ?? 0);
-        broadcastDownloadProgress(role, percent, 'model', {
-          received: info.bytesReceived,
-          total: info.bytesTotal
-        });
-      };
-
-      if (entry.stack === 'transformers') {
-        await downloadModelInWorker(
-          role,
-          modelsDir,
-          { threads: prefs.aiThreads, gpuLayers: prefs.aiGpuLayers, maxRamMb: prefs.aiMaxRamMb },
-          report
-        );
-      } else {
-        if (usesLlamaStack(entry.stack)) {
-          await ensureVisionRuntimeProgress(userData, role, true);
-        }
-        broadcastDownloadProgress(role, 0, 'model');
-        await downloadGgufModel(userData, entry, report);
-      }
-
-      if (!(await hasModelArtifactsOnDisk(userData, role))) {
-        return { ok: false as const, error: 'Файлы модели не найдены после обновления.' };
-      }
-      if (isQwenSearchRole(role)) {
-        await downloadCaptionFilesIfNeeded(userData, role, bundleCaption);
-      }
-
-      await finalizeModelInstall(role, userData, entry, entry.id, {
-        onComplete: async () => {
-          clearAiSearchCache();
-          scheduleIdleIndexing();
-        }
-      });
-      if (role === 'caption') {
-        await writeAppPreferences({ aiAutoTagModelInstalled: true });
-      }
-      if (isQwenSearchRole(role)) {
-        await finalizeCaptionIfPresent(userData);
-      }
-      return { ok: true as const, modelId: entry.id, role, tier: entry.tier };
+      clearAiSearchCache();
+      return await downloadModelHandler(null, role);
     } catch (err) {
       const message = mapDownloadError(err);
       return { ok: false as const, error: message };
     } finally {
-      cancelGgufDownload();
-      broadcastDownloadComplete(role);
-      downloadingRole = null;
-      resetDownloadTracking();
       if (!alreadyPaused) resumeIndexing();
     }
   });
@@ -925,8 +867,12 @@ export function registerAiIpc(): void {
         maxRamMb: prefs.aiMaxRamMb
       };
       if (role === 'caption') {
+        if (!(await hasAutoTagDependencies(userData))) return { ok: false as const, message: 'Комплект автотегов установлен не полностью.' };
         await verifyHeavyGgufLoad(getModelsDir(), resources, userData);
-        return await testJoyCaptionLoad(userData, resources);
+        const qwen = await testQwenCaptionLoad(userData, resources);
+        if (!qwen.ok) return qwen;
+        await embedTagInWorker('проверка');
+        return { ok: true as const, message: 'Модель загружена; остальные компоненты автотегов найдены.' };
       }
       if (role === 'search-embed-2b' || role === 'search-embed-8b') {
         return await testQwenEmbedding(userData, resources, MODEL_CATALOG[role].id);
@@ -954,8 +900,6 @@ export function registerAiIpc(): void {
 
   ipcMain.handle('arc:ai-search-cards', async (_e, payloadRaw: unknown) => {
     let query = '';
-    let collectionId: string | null = null;
-    let moodboardCardIds: string[] | null = null;
     let scopeCardIds: string[] | undefined;
     let offset = 0;
     let limit = 50;
@@ -965,15 +909,11 @@ export function registerAiIpc(): void {
     } else if (payloadRaw && typeof payloadRaw === 'object') {
       const p = payloadRaw as {
         query?: string;
-        collectionId?: string | null;
-        moodboardCardIds?: string[] | null;
         scopeCardIds?: string[];
         offset?: number;
         limit?: number;
       };
       query = typeof p.query === 'string' ? p.query.trim() : '';
-      collectionId = typeof p.collectionId === 'string' ? p.collectionId : null;
-      moodboardCardIds = Array.isArray(p.moodboardCardIds) ? p.moodboardCardIds : null;
       scopeCardIds = Array.isArray(p.scopeCardIds) ? p.scopeCardIds : undefined;
       offset = typeof p.offset === 'number' ? Math.max(0, p.offset) : 0;
       limit = typeof p.limit === 'number' ? Math.max(1, Math.min(100, p.limit)) : 50;
@@ -983,29 +923,16 @@ export function registerAiIpc(): void {
     const root = await readLibraryRootFromDisk();
     if (!root) return [];
 
+    const filters = sanitizeListCardsParams(payloadRaw);
     const cacheKey = JSON.stringify({
-      query,
-      collectionId,
-      moodboardCardIds,
-      scopeCardIds: scopeCardIds ? [...scopeCardIds].sort() : null
+      root, query, ...filters, offset: 0, limit: 0, scopeCardIds
     });
 
     const { getOrBuildAiResultsPage } = await import('./ai/aiResultsCache');
     return getOrBuildAiResultsPage(cacheKey, offset, limit, async () => {
-      const searchResults = await runAiSearch(query);
-      const scope = scopeCardIds && scopeCardIds.length > 0 ? new Set(scopeCardIds) : null;
-      const moodboardSet = Array.isArray(moodboardCardIds) ? new Set(moodboardCardIds) : null;
-      const hits: Array<{ cardId: string; score: number }> = [];
-      for (const hit of searchResults) {
-        if (scope && !scope.has(hit.cardId)) continue;
-        if (moodboardSet && !moodboardSet.has(hit.cardId)) continue;
-        if (collectionId) {
-          const row = getCardByIdFromDb(root, hit.cardId);
-          if (!row || !row.collectionIds.includes(collectionId)) continue;
-        }
-        hits.push({ cardId: hit.cardId, score: hit.score });
-      }
-      return hits;
+      const scope = scopeCardIds ? new Set(scopeCardIds) : null;
+      const allowed = gallerySearchScope(openLibraryDb(root), filters);
+      return runAiSearch(query, id => allowed.has(id) && (!scope || scope.has(id)));
     }).then((pageHits) => {
       const cards = [];
       for (const hit of pageHits as Array<{ cardId: string; score: number }>) {
@@ -1067,8 +994,10 @@ export function registerAiIpc(): void {
       maxRamMb?: number;
       resourcePreset?: number;
       searchStrictness?: number;
+      rerankerEnabled?: boolean;
       autoTagEnabled?: boolean;
       autoTagVolume?: number;
+      autoTagPrecision?: number;
       autoTagCatalogMode?: 'reuse' | 'reuse_create';
       autoTagOnImport?: boolean;
     };
@@ -1094,12 +1023,19 @@ export function registerAiIpc(): void {
       patch.aiGpuLayers = resources.gpuLayers;
       patch.aiMaxRamMb = resources.maxRamMb;
     }
+    if (typeof p.rerankerEnabled === 'boolean') {
+      if (p.rerankerEnabled) await installReranker(app.getPath('userData'));
+      patch.aiRerankerEnabled = p.rerankerEnabled;
+    }
     if (typeof p.searchStrictness === 'number') {
       patch.aiSearchStrictness = Math.max(0, Math.min(100, Math.round(p.searchStrictness / 5) * 5));
     }
     if (typeof p.autoTagEnabled === 'boolean') patch.aiAutoTagEnabled = p.autoTagEnabled;
     if (typeof p.autoTagVolume === 'number') {
       patch.aiAutoTagVolume = Math.max(0, Math.min(100, Math.round(p.autoTagVolume / 5) * 5));
+    }
+    if (typeof p.autoTagPrecision === 'number') {
+      patch.aiAutoTagPrecision = Math.max(0, Math.min(100, Math.round(p.autoTagPrecision / 5) * 5));
     }
     if (p.autoTagCatalogMode === 'reuse' || p.autoTagCatalogMode === 'reuse_create') {
       patch.aiAutoTagCatalogMode = p.autoTagCatalogMode;
@@ -1111,6 +1047,7 @@ export function registerAiIpc(): void {
 
     const next = await writeAppPreferences(patch);
     clearAiSearchCache();
+    clearAiResultsCache();
 
     const searchOn = next.aiSearchEnabled || next.aiSemanticSearchEnabled;
     if (searchOn) {
@@ -1157,7 +1094,7 @@ export function registerAiIpc(): void {
     await ensureLibraryReady(root);
     const db = openLibraryDb(root);
     const indexed = isQwenSearchModel(modelId)
-        ? Math.max(countHybridEmbeddingsForModel(db, modelId), countEmbeddingsForModel(db, modelId))
+        ? countHybridEmbeddingsForModel(db, modelId)
         : countEmbeddingsForModel(db, modelId);
     if (indexed === 0) {
       throw new Error('Библиотека ещё не проиндексирована. Дождитесь завершения индексации.');
@@ -1185,7 +1122,7 @@ export function registerAiIpc(): void {
         advancedFilters: p.advancedFilters,
         sort: p.sort,
         scopeCardIds: scope,
-        tier: modelId === 'clip-vit-base-patch32' ? 'light' : 'heavy',
+        tier: modelId === 'siglip2-base-patch16-224' ? 'light' : 'heavy',
         modelId,
         strictness: prefs.aiSearchStrictness,
         offset: typeof p.offset === 'number' ? p.offset : 0,

@@ -1,3 +1,4 @@
+import { tagAliases } from '../ai/tagAliases';
 import type Database from 'better-sqlite3';
 
 import {
@@ -243,16 +244,37 @@ export function listCardsMissingHybridEmbedding(
   return rows.map((r) => r.id);
 }
 
-export function getCardTagNames(db: Database.Database, cardId: string): string[] {
-  const rows = db
-    .prepare(
-      `SELECT t.name FROM tags t
-       INNER JOIN card_tags ct ON ct.tag_id = t.id
-       WHERE ct.card_id = ?
-       ORDER BY t.name COLLATE NOCASE`
-    )
-    .all(cardId) as Array<{ name: string }>;
-  return rows.map((row) => row.name);
+/** Resolve current catalog names once per search, without baking editable tags into vectors. */
+export function getSearchTagNames(db: Database.Database, automatic = new Map<string, string[]>()): Map<string, string[]> {
+  const { listAllCatalogTags } = require('./tagCatalog') as typeof import('./tagCatalog');
+  const names = new Map(listAllCatalogTags().map(tag => [tag.id, [tag.name, ...tagAliases(tag.description)]]));
+  const byCard = new Map<string, string[]>();
+  // Read-only libraries opened before the migration have no provenance column.
+  const source = db.prepare("SELECT 1 FROM pragma_table_info('card_tags') WHERE name='automatic'").get()
+    ? 'ct.automatic' : '0';
+  const links = db.prepare(
+    `SELECT ct.card_id, ct.tag_id, t.name, ${source} AS automatic FROM card_tags ct LEFT JOIN tags t ON t.id = ct.tag_id`
+  ).iterate() as Iterable<{ card_id: string; tag_id: string; name: string | null; automatic: number }>;
+  for (const link of links) {
+    const name = names.get(link.tag_id) ?? (link.name ? [link.name] : null);
+    if (!name) continue;
+    const target = link.automatic ? automatic : byCard;
+    const tags = target.get(link.card_id) ?? [];
+    tags.push(...name);
+    target.set(link.card_id, tags);
+  }
+  return byCard;
+}
+
+export function getSearchMetadata(db: Database.Database) {
+  const automatic = new Map<string, string[]>();
+  const manual = getSearchTagNames(db, automatic);
+  const fields = new Map<string, string[]>();
+  const rows = db.prepare(`SELECT id, name, description FROM cards
+    WHERE is_deleted = 0 AND (name IS NOT NULL OR description IS NOT NULL)`).iterate() as
+    Iterable<{ id: string; name: string | null; description: string | null }>;
+  for (const row of rows) fields.set(row.id, [row.name ?? '', row.description ?? '']);
+  return { manual, automatic, fields };
 }
 
 export function cosineSimilarity(a: Float32Array, b: Float32Array): number {

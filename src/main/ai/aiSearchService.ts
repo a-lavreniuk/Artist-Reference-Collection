@@ -1,14 +1,18 @@
+import { queryRanking } from './queryRanking';
+import { beginSearchActivity } from './searchActivity';
 import { app } from 'electron';
 
 import { readAppPreferences } from '../appPreferences';
 import { embedSearchText, embedHeavyHybridQuery, isQwenSearchModel } from '../ai/aiEmbeddingService';
 import {
+  resolveImageAbsPath,
   getActiveAiModelId,
   getActiveSearchModelId,
   setActiveSearchModel
 } from '../ai/indexer';
 import { getModelsDir, initAiWorker } from '../ai/aiWorkerBridge';
 import { isModelInstalled, sanitizeSearchModelId } from '../ai/modelManager';
+import { rerankImages } from './reranker';
 import { searchHybridHeavy } from '../ai/hybridSearch';
 import { searchByEmbedding, vectorFromNumbers } from '../ai/semanticSearch';
 import type { AiSearchResult, SearchModelId } from '../ai/types';
@@ -24,7 +28,12 @@ function usesFusion(modelId: SearchModelId): boolean {
   return isQwenSearchModel(modelId);
 }
 
-export async function runAiSearch(query: string): Promise<AiSearchResult[]> {
+export async function runAiSearch(
+  query: string,
+  include: (cardId: string) => boolean = () => true
+): Promise<AiSearchResult[]> {
+  const finishSearch = beginSearchActivity();
+  try {
   const prefs = await readAppPreferences();
   if (!prefs.aiSearchEnabled && !prefs.aiSemanticSearchEnabled) {
     throw new Error('AI Semantic Search выключен в настройках');
@@ -43,9 +52,9 @@ export async function runAiSearch(query: string): Promise<AiSearchResult[]> {
     maxRamMb: prefs.aiMaxRamMb
   };
 
-  if (modelId === 'clip-vit-base-patch32') {
+  if (modelId === 'siglip2-base-patch16-224') {
     if (getActiveSearchModelId() !== modelId || !getActiveAiModelId()) {
-      const loaded = await initAiWorker('search-clip', modelsDir, resources);
+      const loaded = await initAiWorker('search-siglip2', modelsDir, resources);
       setActiveSearchModel(loaded.modelId as SearchModelId);
     }
   } else {
@@ -57,17 +66,21 @@ export async function runAiSearch(query: string): Promise<AiSearchResult[]> {
   await ensureLibraryReady(root);
   const db = openLibraryDb(root);
 
+  const profile = queryRanking(query);
   const fusion = usesFusion(modelId);
   const indexed = fusion
-    ? Math.max(countHybridEmbeddingsForModel(db, modelId), countEmbeddingsForModel(db, modelId))
+    ? countHybridEmbeddingsForModel(db, modelId)
     : countEmbeddingsForModel(db, modelId);
   if (indexed === 0) {
     throw new Error('Библиотека ещё не проиндексирована. Дождитесь завершения индексации.');
   }
 
+  const relational = /(?:^|\s)(?:между|позади|перед|слева|справа|держит|рядом|behind|between|holding|beside|near|left|right)(?:\s|$)/i.test(query);
   if (fusion) {
     const queryVectors = await embedHeavyHybridQuery(query, modelsDir, modelId);
-    return searchHybridHeavy(
+    const alternate = profile.english
+      ? await embedHeavyHybridQuery(profile.english, modelsDir, modelId) : null;
+    const hits = searchHybridHeavy(
       modelId,
       {
         visual: vectorFromNumbers(queryVectors.visual),
@@ -75,16 +88,27 @@ export async function runAiSearch(query: string): Promise<AiSearchResult[]> {
       },
       query,
       {
+        alternate: alternate ? vectorFromNumbers(alternate.visual) : undefined,
         tier: 'heavy',
-        strictness: prefs.aiSearchStrictness
+        include, strictness: prefs.aiSearchStrictness
       }
     );
+    // Switching from embeddings to the vision judge requires loading another GGUF.
+    if (hits.length < 2 || !relational || profile.intent === 'lettering') return hits;
+    return await rerankImages(userData, query, hits, id => resolveImageAbsPath(root, id, db), resources);
   }
 
   const vector = await embedSearchText(modelId, query, modelsDir);
-  return searchByEmbedding(vectorFromNumbers(vector), modelId, query, {
-    // Qwen without fusion still uses heavy cutoff; tags boost applies only for light/CLIP.
+  const alternate = profile.english
+    ? vectorFromNumbers(await embedSearchText(modelId, profile.english, modelsDir)) : undefined;
+  const hits = searchByEmbedding(vectorFromNumbers(vector), modelId, query, {
+    alternate,
     tier: isQwenSearchModel(modelId) ? 'heavy' : 'light',
-    strictness: prefs.aiSearchStrictness
+    include, strictness: prefs.aiSearchStrictness
   });
+  if (hits.length < 2 || !relational || profile.intent === 'lettering') return hits;
+  return await rerankImages(userData, query, hits, id => resolveImageAbsPath(root, id, db), resources);
+  } finally {
+    finishSearch();
+  }
 }

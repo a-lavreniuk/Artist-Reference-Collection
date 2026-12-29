@@ -2,6 +2,8 @@
  * b8466+ required for Qwen3-VL-Embedding (n_embd_out pooling fix, #20840).
  */
 export const LLAMA_CPP_RELEASE = 'b8466';
+/** CUDA is tested independently; CPU and macOS retain their existing runtime. */
+export const LLAMA_CUDA_RELEASE = 'b12905';
 
 export type LlamaRuntimeVariant = 'cpu' | 'cuda';
 
@@ -17,7 +19,7 @@ type PlatformAssets = {
 export const LLAMA_RUNTIME_CATALOG: Record<PlatformAssetKey, PlatformAssets> = {
   'win32-x64': {
     cpu: { archive: 'llama-b8466-bin-win-cpu-x64.zip', format: 'zip' },
-    cuda: { archive: 'llama-b8466-bin-win-cuda-12.4-x64.zip', format: 'zip' },
+    cuda: { archive: 'llama-b12905-bin-win-cuda-12.4-x64.zip', format: 'zip' },
     cudart: { archive: 'cudart-llama-bin-win-cuda-12.4-x64.zip', format: 'zip' }
   },
   'darwin-arm64': {
@@ -47,8 +49,9 @@ export function resolvePlatformAssetKey(): PlatformAssetKey | null {
   return null;
 }
 
-export function githubReleaseAssetUrl(archiveName: string): string {
-  return `https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_CPP_RELEASE}/${archiveName}`;
+export function githubReleaseAssetUrl(archiveName: string, variant: LlamaRuntimeVariant = 'cpu'): string {
+  const release = variant === 'cuda' ? LLAMA_CUDA_RELEASE : LLAMA_CPP_RELEASE;
+  return `https://github.com/ggml-org/llama.cpp/releases/download/${release}/${archiveName}`;
 }
 
 export function serverBinaryName(): string {

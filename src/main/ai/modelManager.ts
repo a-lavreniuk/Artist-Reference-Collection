@@ -1,5 +1,5 @@
 import { existsSync } from 'fs';
-import { mkdir, readdir, rm, stat } from 'fs/promises';
+import { mkdir, rm, stat } from 'fs/promises';
 import path from 'path';
 
 import type {
@@ -10,6 +10,7 @@ import type {
   SearchModelId
 } from './types';
 import {
+  SIGLIP_FILES,
   MODEL_CATALOG,
   MODEL_ROLES,
   SEARCH_ROLE_BY_ID,
@@ -52,9 +53,9 @@ export function getModelIdForRole(role: ModelRole): AiModelId {
   return MODEL_CATALOG[role].id;
 }
 
-/** @deprecated use getModelIdForRole('search-clip') / caption */
+/** @deprecated use getModelIdForRole('search-siglip2') / caption */
 export function getModelIdForTier(tier: 'light' | 'heavy'): string {
-  return tier === 'heavy' ? MODEL_CATALOG.caption.id : MODEL_CATALOG['search-clip'].id;
+  return tier === 'heavy' ? MODEL_CATALOG.caption.id : MODEL_CATALOG['search-siglip2'].id;
 }
 
 export function roleForSearchModelId(modelId: SearchModelId): ModelRole {
@@ -62,7 +63,7 @@ export function roleForSearchModelId(modelId: SearchModelId): ModelRole {
 }
 
 export function transformersModelDir(userDataPath: string, entry: ModelCatalogEntry): string {
-  return path.join(transformersCacheDir(userDataPath), ...entry.hfId.split('/'));
+  return path.join(transformersCacheDir(userDataPath), ...entry.hfId.split('/'), entry.hfRevision ?? '');
 }
 
 function catalogFiles(entry: ModelCatalogEntry): Array<{ name: string; role: string; hfId?: string }> {
@@ -73,26 +74,21 @@ function catalogFiles(entry: ModelCatalogEntry): Array<{ name: string; role: str
   return files;
 }
 
-async function dirHasOnnxFiles(dir: string): Promise<boolean> {
-  if (!existsSync(dir)) return false;
-  try {
-    const entries = await readdir(dir, { recursive: true });
-    return entries.some((name) => String(name).endsWith('.onnx') || String(name).endsWith('.bin'));
-  } catch {
-    return false;
-  }
-}
-
 async function transformersModelInstalled(userDataPath: string, entry: ModelCatalogEntry): Promise<boolean> {
-  return dirHasOnnxFiles(transformersModelDir(userDataPath, entry));
+  const dir = transformersModelDir(userDataPath, entry);
+  const checks = await Promise.all(Object.entries(SIGLIP_FILES).map(async ([name, size]) => {
+    const info = await stat(path.join(dir, name)).catch(() => null);
+    return info?.size === size;
+  }));
+  return checks.every(Boolean);
 }
 
 async function llamaModelInstalled(userDataPath: string, entry: ModelCatalogEntry): Promise<boolean> {
   return catalogFilesInstalled(userDataPath, entry);
 }
 
-function catalogFilesDir(userDataPath: string, _entry: ModelCatalogEntry): string {
-  return llamaModelsDir(userDataPath);
+export function catalogFilesDir(userDataPath: string, entry: ModelCatalogEntry): string {
+  return entry.role === 'caption' ? path.join(llamaModelsDir(userDataPath), 'Qwen3-VL-4B-Instruct') : llamaModelsDir(userDataPath);
 }
 
 function minBytesForCatalogFile(_role: string): number {
@@ -110,7 +106,7 @@ export async function snapshotLlamaModelFiles(
   role: ModelRole
 ): Promise<{ allPresent: boolean; files: ModelDiskFileSnapshot[] }> {
   const entry = getModelEntry(role);
-  const dir = llamaModelsDir(userDataPath);
+  const dir = catalogFilesDir(userDataPath, entry);
   const files: ModelDiskFileSnapshot[] = [];
   for (const file of catalogFiles(entry)) {
     const filePath = path.join(dir, file.name);
@@ -139,6 +135,10 @@ async function catalogFilesInstalled(userDataPath: string, entry: ModelCatalogEn
     try {
       const s = await stat(filePath);
       if (s.size <= minBytesForCatalogFile(file.role)) return false;
+      if (entry.role === 'caption') {
+        const expected = file.role === 'weights' ? 2497282336 : 836180640;
+        if (s.size !== expected) return false;
+      }
     } catch {
       return false;
     }
@@ -175,6 +175,9 @@ export async function isModelInstalled(
 
   const manifest = await readModelManifest(userDataPath);
   if (!manifest[role]) return false;
+  // Existing profiles may still name the former caption model in their manifest.
+  // Reuse the already downloaded Qwen files while the manifest is migrated.
+  if (manifest[role]?.modelId !== getModelEntry(role).id && role !== 'caption') return false;
 
   const entry = getModelEntry(role);
   if (entry.stack === 'transformers') {
@@ -238,7 +241,7 @@ export async function deleteInstalledModel(
   }
   const files = catalogFiles(entry);
   for (const file of files) {
-    await rmWithLockRetry(path.join(llamaModelsDir(userDataPath), file.name), { force: true });
+    await rmWithLockRetry(path.join(catalogFilesDir(userDataPath, entry), file.name), { force: true });
   }
 }
 
@@ -249,7 +252,7 @@ export function resolveModelFilePaths(
   weightsPath: string | null;
   mmprojPath: string | null;
 } {
-  const dir = llamaModelsDir(userDataPath);
+  const dir = catalogFilesDir(userDataPath, entry);
   const files = catalogFiles(entry);
   let weightsPath: string | null = null;
   let mmprojPath: string | null = null;
@@ -305,17 +308,18 @@ export async function hasAnyInstalledSearchModel(userDataPath: string): Promise<
   return false;
 }
 
-export function sanitizeSearchModelId(raw: unknown, fallback: SearchModelId = 'clip-vit-base-patch32'): SearchModelId {
+export function sanitizeSearchModelId(raw: unknown, fallback: SearchModelId = 'siglip2-base-patch16-224'): SearchModelId {
   if (isSearchModelId(raw)) return raw;
   return fallback;
 }
 
 export function sanitizeModelRole(raw: unknown): ModelRole | null {
   if (typeof raw === 'string' && MODEL_ROLES.includes(raw as ModelRole)) return raw as ModelRole;
-  if (raw === 'light') return 'search-clip';
+  if (raw === 'light') return 'search-siglip2';
   if (raw === 'medium') return 'search-embed-2b';
   if (raw === 'heavy') return 'caption';
   if (isSearchModelId(raw)) return SEARCH_ROLE_BY_ID[raw];
   if (raw === 'joycaption-beta-one') return 'caption';
+  if (raw === 'qwen3-vl-4b-instruct') return 'caption';
   return null;
 }

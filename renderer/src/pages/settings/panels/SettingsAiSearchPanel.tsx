@@ -6,7 +6,6 @@ import SettingsHardwareRow from '../../../components/settings/SettingsHardwareRo
 import SettingsSeparator from '../../../components/settings/SettingsSeparator';
 import SettingsToggleRow from '../../../components/settings/SettingsToggleRow';
 import type { AiModelCardInfo, AiModelRef, AiStatus } from '../../../services/aiTypes';
-import ConfirmModal from '../ConfirmModal';
 import {
   AI_INTRO_TEXT,
   formatCpuLabel,
@@ -64,7 +63,6 @@ export default function SettingsAiSearchPanel() {
     status,
     phase,
     busy,
-    cudaPrompt,
     setEnabled,
     downloadModel,
     deleteModel,
@@ -288,6 +286,7 @@ export default function SettingsAiSearchPanel() {
             {formatRamGb(minRamMb)}
           </p>
         </div>
+        <SettingsSeparator />
         <div className="arc-settings-ai-tab-block">{renderIndexSection()}</div>
       </>
     );
@@ -351,16 +350,6 @@ export default function SettingsAiSearchPanel() {
         </div>
       </div>
 
-      {cudaPrompt ? (
-        <ConfirmModal
-          title="Ускорение для vision-моделей"
-          message="Обнаружена видеокарта NVIDIA. Скачать CUDA-сборку llama-server и библиотеки CUDA (~820 МБ) для ускорения на GPU?"
-          confirmLabel="Скачать CUDA"
-          cancelLabel="Только CPU"
-          onConfirm={cudaPrompt.onConfirm}
-          onCancel={cudaPrompt.onCancel}
-        />
-      ) : null}
     </>
   );
 }

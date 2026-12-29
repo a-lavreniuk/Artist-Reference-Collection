@@ -202,6 +202,9 @@ function migrateLibraryDbSchema(db: Database.Database): void {
 
   // Shared catalog: card_tags.tag_id is a soft ref (no FK to local tags).
   ensureCardTagsSoftFk(db);
+  if (!tableHasColumn(db, 'card_tags', 'automatic')) {
+    db.exec('ALTER TABLE card_tags ADD COLUMN automatic INTEGER NOT NULL DEFAULT 0');
+  }
 
   ensureCardsFtsSchema(db);
   ensureCardEmbeddingsSchema(db);

@@ -202,7 +202,7 @@ function detectCpuDeep(): { model: string | null; frequencyGhz: number | null } 
 function recommendSearchModelId(totalMemoryMb: number, vramMb: number | null): SearchModelId {
   if (totalMemoryMb >= 12288 && vramMb != null && vramMb >= 10000) return 'qwen3-vl-embedding-8b';
   if (totalMemoryMb >= 8192 && vramMb != null && vramMb >= 4000) return 'qwen3-vl-embedding-2b';
-  return 'clip-vit-base-patch32';
+  return 'siglip2-base-patch16-224';
 }
 
 function recommendTier(totalMemoryMb: number, vramMb: number | null, _cpuCores: number): ModelTier {
@@ -211,7 +211,7 @@ function recommendTier(totalMemoryMb: number, vramMb: number | null, _cpuCores: 
 }
 
 export function getSupportedSearchModelIds(info: HardwareInfo): SearchModelId[] {
-  const supported: SearchModelId[] = ['clip-vit-base-patch32'];
+  const supported: SearchModelId[] = ['siglip2-base-patch16-224'];
   const vramMb = info.estimatedVramMb;
   // Match recommendSearchModelId: Qwen needs both RAM and usable VRAM.
   if (info.totalMemoryMb >= 8192 && vramMb != null && vramMb >= 4000) {

@@ -3,8 +3,8 @@ import { readFile, stat, writeFile } from 'fs/promises';
 import path from 'path';
 
 import type { ModelCatalogEntry, ModelRole } from './types';
-import { MODEL_ROLES } from './types';
-import { llamaModelsDir, modelsRootDir, transformersCacheDir } from './modelManager';
+import { MODEL_ROLES, SIGLIP_FILES } from './types';
+import { catalogFilesDir, modelsRootDir, transformersCacheDir } from './modelManager';
 
 export type ManifestFileEntry = {
   name: string;
@@ -39,7 +39,7 @@ export type LlamaRuntimeManifest = {
 export type AiModelsManifest = {
   llamaRuntime?: LlamaRuntimeManifest;
 } & Partial<Record<ModelRole, TierManifestEntry>> & {
-    /** @deprecated migrated to search-clip */
+    /** @deprecated migrated to search-siglip2 */
     light?: TierManifestEntry;
     /** @deprecated migrated to caption */
     heavy?: TierManifestEntry;
@@ -51,8 +51,8 @@ function manifestPath(userDataPath: string): string {
 
 function migrateLegacyManifestKeys(raw: AiModelsManifest): AiModelsManifest {
   const next: AiModelsManifest = { ...raw };
-  if (raw.light && !raw['search-clip']) {
-    next['search-clip'] = raw.light;
+  if (raw.light?.modelId === 'siglip2-base-patch16-224' && !raw['search-siglip2']) {
+    next['search-siglip2'] = raw.light;
   }
   if (raw.heavy && !raw.caption) {
     next.caption = raw.heavy;
@@ -89,13 +89,13 @@ export async function recordInstalledModel(
   const files: ManifestFileEntry[] = [];
 
   if (entry.stack === 'transformers') {
-    const dir = path.join(transformersCacheDir(userDataPath), ...entry.hfId.split('/'));
-    if (existsSync(dir)) {
-      const s = await stat(dir);
-      files.push({ name: entry.hfId, role: 'weights', bytes: s.size });
+    const dir = path.join(transformersCacheDir(userDataPath), entry.hfId, entry.hfRevision ?? '');
+    for (const name of Object.keys(SIGLIP_FILES)) {
+      const { size } = await stat(path.join(dir, name));
+      files.push({ name, role: 'weights', bytes: size });
     }
   } else {
-    const dir = llamaModelsDir(userDataPath);
+    const dir = catalogFilesDir(userDataPath, entry);
     for (const file of entry.files ?? []) {
       const filePath = path.join(dir, file.name);
       if (!existsSync(filePath)) continue;
@@ -119,7 +119,7 @@ export async function recordInstalledModel(
   };
 
   // Drop legacy keys once role is recorded
-  if (role === 'search-clip') delete manifest.light;
+  if (role === 'search-siglip2') delete manifest.light;
   if (role === 'caption') delete manifest.heavy;
 
   await writeModelManifest(userDataPath, manifest);
@@ -128,7 +128,7 @@ export async function recordInstalledModel(
 export async function clearRoleManifest(userDataPath: string, role: ModelRole): Promise<void> {
   const manifest = await readModelManifest(userDataPath);
   delete manifest[role];
-  if (role === 'search-clip') delete manifest.light;
+  if (role === 'search-siglip2') delete manifest.light;
   if (role === 'caption') delete manifest.heavy;
   await writeModelManifest(userDataPath, manifest);
 }
@@ -139,7 +139,7 @@ export async function clearTierManifest(
   tierOrRole: ModelRole | 'light' | 'heavy'
 ): Promise<void> {
   const role: ModelRole =
-    tierOrRole === 'light' ? 'search-clip' : tierOrRole === 'heavy' ? 'caption' : tierOrRole;
+    tierOrRole === 'light' ? 'search-siglip2' : tierOrRole === 'heavy' ? 'caption' : tierOrRole;
   await clearRoleManifest(userDataPath, role);
 }
 

@@ -1785,7 +1785,7 @@ export default function CardDetailOverlay({
     window.open(url, '_blank', 'noopener,noreferrer');
   };
 
-  const patchCardTagIds = (computeNext: (tagIds: string[]) => string[]): Promise<void> => {
+  const patchCardTagIds = (computeNext: (tagIds: string[]) => string[], automaticTags = false): Promise<void> => {
     const task = tagPatchQueueRef.current.then(async () => {
       const current = cardRef.current;
       if (!current) return;
@@ -1795,7 +1795,7 @@ export default function CardDetailOverlay({
       setCard(nextCard);
       cardRef.current = nextCard;
       try {
-        await updateCardPayload(current.id, { tagIds: nextTagIds });
+        await updateCardPayload(current.id, { tagIds: nextTagIds, automaticTags });
       } catch {
         const rolledBack = { ...current, tagIds: prevTagIds };
         setCard((c) => (c?.id === current.id ? rolledBack : c));
@@ -2093,18 +2093,25 @@ export default function CardDetailOverlay({
       const result = await window.arc.aiSuggestTags(card.id);
       if (!result.ok) {
         setActionAlert({
-          message: result.error || 'Для автотегов нужна JoyCaption. Откройте Настройки → Автотеги.',
+          message: result.error || 'Установите модель в Настройки → Автотеги.',
           variant: 'danger'
         });
         return;
       }
+      const sourceWarnings = result.warnings ?? [];
+      const ambiguous = result.ambiguous ?? [];
+      const wdItems = result.matched.filter(m => m.via === 'wd');
+      const sourceNote = `Источники: основная модель — ${result.matched.length - wdItems.length}, WD — ${wdItems.length}.${wdItems.length ? ` WD: ${wdItems.map(m => `${m.name} (${Math.round(m.score * 100)}%)`).join(', ')}.` : ''}`;
+      const warningNote = sourceWarnings.length ? ` ${sourceWarnings.join(' ')}` : '';
+      const emptyNote = `${result.sources?.primary === 'empty' ? ' Основная модель не предложила метки.' : ''}${result.sources?.wd === 'empty' ? ' WD не предложил метки выше порога.' : ''}`;
+      const ambiguousNote = ambiguous.length ? ` Проверьте неоднозначные предложения: ${ambiguous.slice(0, 5).join(', ')}${ambiguous.length > 5 ? '…' : ''}.` : '';
       if (result.tagIds.length === 0) {
         const proposed = result.proposedNew?.length ?? 0;
         setActionAlert({
           message:
-            proposed > 0
+            (proposed > 0
               ? 'Модель предложила метки, но ни одна не совпала с каталогом. Включите «Создавать новые метки» в настройках автотегирования или добавьте метки вручную'
-              : 'Не удалось сопоставить предложения с каталогом меток',
+              : 'Не удалось сопоставить предложения с каталогом меток.') + warningNote + emptyNote + ambiguousNote,
           variant: 'warning'
         });
         setTagsModalOpen(true);
@@ -2113,7 +2120,7 @@ export default function CardDetailOverlay({
       const existing = new Set(card.tagIds);
       const toAdd = result.tagIds.filter((id) => !existing.has(id));
       if (toAdd.length > 0) {
-        await patchCardTagIds((prev) => [...new Set([...prev, ...toAdd])]);
+        await patchCardTagIds((prev) => [...new Set([...prev, ...toAdd])], true);
       }
       const createdNote =
         result.createdCount > 0 ? ` (новых в каталоге: ${result.createdCount})` : '';
@@ -2124,9 +2131,9 @@ export default function CardDetailOverlay({
       setActionAlert({
         message:
           toAdd.length > 0
-            ? `Добавлено меток: ${toAdd.length}${createdNote}${wdPreview}. Проверьте и при необходимости снимите лишние`
-            : `Подходящие метки уже были на карточке${createdNote}${wdPreview}`,
-        variant: 'brand'
+            ? `Добавлено меток: ${toAdd.length}${createdNote}${wdPreview}. ${sourceNote}${warningNote}${emptyNote}${ambiguousNote} Проверьте и при необходимости снимите лишние`
+            : `Подходящие метки уже были на карточке${createdNote}${wdPreview}. ${sourceNote}${warningNote}${emptyNote}${ambiguousNote}`,
+        variant: sourceWarnings.length ? 'warning' : 'brand'
       });
       setTagsModalOpen(true);
     } catch (err) {

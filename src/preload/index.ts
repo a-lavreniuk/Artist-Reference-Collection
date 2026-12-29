@@ -679,6 +679,12 @@ contextBridge.exposeInMainWorld('arc', {
   aiSearchCards: (params:
     | string
     | {
+        offset?: number;
+        limit?: number;
+        selectedTagIds?: string[];
+        cardIdExact?: string | null;
+        libraryScope?: 'all' | 'untagged' | 'trash';
+        advancedFilters?: object;
         query: string;
         collectionId?: string | null;
         moodboardCardIds?: string[] | null;
@@ -710,10 +716,13 @@ contextBridge.exposeInMainWorld('arc', {
             tagId: string;
             name: string;
             score: number;
-            via: 'exact' | 'embedding' | 'created';
+            via: 'exact' | 'embedding' | 'created' | 'wd';
           }>;
           tagIds: string[];
           createdCount: number;
+          sources: { primary: 'ok' | 'empty' | 'error'; wd: 'ok' | 'empty' | 'error' | 'disabled'; matching: 'ok' | 'error' };
+          warnings: string[];
+          ambiguous: string[];
           proposedNew: string[];
         }
       | { ok: false; error: string }

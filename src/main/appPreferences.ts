@@ -107,12 +107,16 @@ export type AppPreferencesV1 = {
   aiMaxRamMb: number;
   aiResourcePreset: number;
   aiSearchStrictness: number;
+  aiRerankerEnabled: boolean;
+  aiAutoTagQwen: boolean;
+  aiAutoTagWd: boolean;
   aiAutoTagEnabled: boolean;
   /** Пользователь явно поставил модель автотегов в этом разделе. */
   aiAutoTagModelInstalled: boolean;
   /** One-shot: флаг модели больше не наследуется от тумблера автотегов. */
   aiAutoTagProductV2: boolean;
   aiAutoTagVolume: number;
+  aiAutoTagPrecision: number;
   aiAutoTagCatalogMode: 'reuse' | 'reuse_create';
   aiAutoTagOnImport: boolean;
   /** AI-описание видео после импорта (сумма подписей с до 3 кадров). */
@@ -189,7 +193,7 @@ export function defaultAppPreferences(): AppPreferencesV1 {
     mcpToolsEnabled: defaultMcpToolsEnabled(),
     aiSemanticSearchEnabled: false,
     aiSearchEnabled: false,
-    aiSearchModelId: 'clip-vit-base-patch32',
+    aiSearchModelId: 'siglip2-base-patch16-224',
     aiCaptionEnabled: false,
     aiCaptionOnDemandMigrated: true,
     aiModelTier: 'light',
@@ -198,10 +202,14 @@ export function defaultAppPreferences(): AppPreferencesV1 {
     aiMaxRamMb: 4096,
     aiResourcePreset: 50,
     aiSearchStrictness: 50,
+    aiRerankerEnabled: false,
+    aiAutoTagQwen: false,
+    aiAutoTagWd: false,
     aiAutoTagEnabled: false,
     aiAutoTagModelInstalled: false,
     aiAutoTagProductV2: true,
     aiAutoTagVolume: 50,
+    aiAutoTagPrecision: 50,
     aiAutoTagCatalogMode: 'reuse',
     aiAutoTagOnImport: false,
     aiVideoCaptionOnImport: false,
@@ -309,7 +317,7 @@ function sanitizeAiModelTier(raw: unknown): AiModelTier {
 
 function sanitizeSearchModelId(raw: unknown): SearchModelId {
   if (isSearchModelId(raw)) return raw;
-  return 'clip-vit-base-patch32';
+  return 'siglip2-base-patch16-224';
 }
 
 /** Migrate legacy aiModelTier + aiSemanticSearchEnabled into split prefs. */
@@ -338,7 +346,7 @@ function migrateAiPrefsFromLegacy(
     : legacyTier === 'heavy';
   const aiSearchModelId = hasNewModelId
     ? (raw.aiSearchModelId as SearchModelId)
-    : 'clip-vit-base-patch32';
+    : 'siglip2-base-patch16-224';
 
   // Keep aiModelTier derived for any leftover readers
   const aiModelTier: AiModelTier = aiCaptionEnabled ? 'heavy' : 'light';
@@ -426,6 +434,7 @@ function sanitizeFromDisk(raw: Partial<AppPreferencesV1> & Record<string, unknow
       typeof raw.aiSearchStrictness === 'number'
         ? Math.max(0, Math.min(100, Math.round(raw.aiSearchStrictness / 5) * 5))
         : d.aiSearchStrictness,
+    aiRerankerEnabled: typeof raw.aiRerankerEnabled === 'boolean' ? raw.aiRerankerEnabled : d.aiRerankerEnabled,
     aiAutoTagEnabled: typeof raw.aiAutoTagEnabled === 'boolean' ? raw.aiAutoTagEnabled : d.aiAutoTagEnabled,
     aiAutoTagModelInstalled:
       typeof raw.aiAutoTagModelInstalled === 'boolean'
@@ -436,6 +445,12 @@ function sanitizeFromDisk(raw: Partial<AppPreferencesV1> & Record<string, unknow
       typeof raw.aiAutoTagVolume === 'number'
         ? Math.max(0, Math.min(100, Math.round(raw.aiAutoTagVolume / 5) * 5))
         : d.aiAutoTagVolume,
+    aiAutoTagQwen: raw.aiAutoTagQwen === true,
+    aiAutoTagWd: raw.aiAutoTagWd === true,
+    aiAutoTagPrecision:
+      typeof raw.aiAutoTagPrecision === 'number'
+        ? Math.max(0, Math.min(100, Math.round(raw.aiAutoTagPrecision / 5) * 5))
+        : d.aiAutoTagPrecision,
     aiAutoTagCatalogMode: raw.aiAutoTagCatalogMode === 'reuse_create' ? 'reuse_create' : 'reuse',
     aiAutoTagOnImport: typeof raw.aiAutoTagOnImport === 'boolean' ? raw.aiAutoTagOnImport : d.aiAutoTagOnImport,
     aiVideoCaptionOnImport:
@@ -647,6 +662,11 @@ function applyPatch(current: AppPreferencesV1, patch: Partial<AppPreferencesV1>)
   if ('aiSearchStrictness' in patch && typeof patch.aiSearchStrictness === 'number') {
     next.aiSearchStrictness = Math.max(0, Math.min(100, Math.round(patch.aiSearchStrictness / 5) * 5));
   }
+  if ('aiRerankerEnabled' in patch && typeof patch.aiRerankerEnabled === 'boolean') {
+    next.aiRerankerEnabled = patch.aiRerankerEnabled;
+  }
+  if (typeof patch.aiAutoTagQwen === 'boolean') next.aiAutoTagQwen = patch.aiAutoTagQwen;
+  if (typeof patch.aiAutoTagWd === 'boolean') next.aiAutoTagWd = patch.aiAutoTagWd;
   if ('aiAutoTagEnabled' in patch && typeof patch.aiAutoTagEnabled === 'boolean') {
     next.aiAutoTagEnabled = patch.aiAutoTagEnabled;
   }
@@ -658,6 +678,9 @@ function applyPatch(current: AppPreferencesV1, patch: Partial<AppPreferencesV1>)
   }
   if ('aiAutoTagVolume' in patch && typeof patch.aiAutoTagVolume === 'number') {
     next.aiAutoTagVolume = Math.max(0, Math.min(100, Math.round(patch.aiAutoTagVolume / 5) * 5));
+  }
+  if ('aiAutoTagPrecision' in patch && typeof patch.aiAutoTagPrecision === 'number') {
+    next.aiAutoTagPrecision = Math.max(0, Math.min(100, Math.round(patch.aiAutoTagPrecision / 5) * 5));
   }
   if ('aiAutoTagCatalogMode' in patch) {
     next.aiAutoTagCatalogMode = patch.aiAutoTagCatalogMode === 'reuse_create' ? 'reuse_create' : 'reuse';

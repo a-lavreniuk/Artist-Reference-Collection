@@ -1,17 +1,16 @@
 /**
  * AI worker entry point — runs inside Electron UtilityProcess.
- * Только search-clip (CLIP transformers).
+ * SigLIP 2 search and multilingual E5 tag matching.
  */
 
 import path from 'path';
 
 import type { AiResourceSettings, ModelRole, WorkerRequest, WorkerResponse } from './types';
 import { MODEL_CATALOG } from './types';
-import { prepareSearchQuery } from './queryPrep';
+import { createSiglipEncoders } from './siglip2';
 import { createHfDownloadProgressAggregator } from './hfDownloadProgress';
 
 type EmbedFn = (input: string) => Promise<number[]>;
-type TensorLike = { data: Float32Array | Float32Array[] };
 
 let activeRole: ModelRole | null = null;
 let activeModelId: string | null = null;
@@ -20,18 +19,13 @@ let embedImage: EmbedFn | null = null;
 let embedText: EmbedFn | null = null;
 let downloadAborted = false;
 let downloadPaused = false;
-const CLIP_ESTIMATED_BYTES = MODEL_CATALOG['search-clip'].sizeMb * 1024 * 1024;
+const SIGLIP_ESTIMATED_BYTES = MODEL_CATALOG['search-siglip2'].sizeMb * 1024 * 1024;
 
 function post(msg: WorkerResponse): void {
   process.parentPort?.postMessage(msg);
 }
 
-function tensorToVector(tensor: TensorLike): number[] {
-  const data = Array.isArray(tensor.data) ? tensor.data[0] : tensor.data;
-  return Array.from(data);
-}
-
-async function loadClipEmbedders(
+async function loadSiglipEmbedders(
   role: ModelRole,
   hfId: string,
   modelsDir: string,
@@ -39,14 +33,14 @@ async function loadClipEmbedders(
 ): Promise<{ modelId: string; embedImage: EmbedFn; embedText: EmbedFn }> {
   const entry = MODEL_CATALOG[role];
   const transformers = await import('@xenova/transformers');
-  const { env, pipeline, AutoTokenizer, CLIPTextModelWithProjection } = transformers;
+  const { env } = transformers;
 
   env.cacheDir = path.join(modelsDir, 'transformers');
   env.allowLocalModels = true;
   env.allowRemoteModels = options.allowRemote;
   env.useBrowserCache = false;
 
-  const clipProgress = createHfDownloadProgressAggregator(CLIP_ESTIMATED_BYTES);
+  const siglipProgress = createHfDownloadProgressAggregator(SIGLIP_ESTIMATED_BYTES);
   const progressCallback = (progress: {
     status?: string;
     file?: string;
@@ -56,7 +50,7 @@ async function loadClipEmbedders(
     total?: number;
   }) => {
     if (!options.allowRemote || downloadAborted || downloadPaused) return;
-    const result = clipProgress.ingest(progress);
+    const result = siglipProgress.ingest(progress);
     post({
       type: 'download-progress',
       role,
@@ -68,43 +62,33 @@ async function loadClipEmbedders(
 
   const localOnly = !options.allowRemote;
   const modelOptions = {
+    revision: entry.hfRevision,
     quantized: true as const,
     ...(localOnly ? { local_files_only: true as const } : { progress_callback: progressCallback })
   };
 
-  const imagePipe = await pipeline('image-feature-extraction', hfId, modelOptions);
-
-  const tokenizer = await AutoTokenizer.from_pretrained(hfId, modelOptions);
-  const textModel = await CLIPTextModelWithProjection.from_pretrained(hfId, modelOptions);
+  const encoders = await createSiglipEncoders(hfId, modelOptions);
   if (options.allowRemote) {
     post({ type: 'download-progress', role, percent: 100 });
   }
 
-  return {
-    modelId: entry.id,
-    embedImage: async (imagePath: string) => {
-      const out = (await imagePipe(imagePath, {
-        pooling: 'mean',
-        normalize: true
-      } as Record<string, unknown>)) as TensorLike;
-      return tensorToVector(out);
-    },
-    embedText: async (text: string) => {
-      const prepared = await prepareSearchQuery(text, modelsDir);
-      const inputs = await tokenizer([prepared], { padding: true, truncation: true });
-      const out = await textModel(inputs);
-      return tensorToVector(out.text_embeds as TensorLike);
-    }
-  };
+  return { modelId: entry.id, ...encoders };
 }
 
 async function handleInit(req: Extract<WorkerRequest, { type: 'init' }>): Promise<void> {
+  if (
+    req.role === 'search-siglip2' && activeRole === req.role && activeModelsDir === req.modelsDir &&
+    activeModelId && embedImage && embedText
+  ) {
+    post({ type: 'ready', modelId: activeModelId, role: req.role });
+    return;
+  }
   await unloadModels();
   downloadAborted = false;
   activeModelsDir = req.modelsDir;
 
   const entry = MODEL_CATALOG[req.role];
-  if (entry.stack !== 'transformers' || req.role !== 'search-clip') {
+  if (entry.stack !== 'transformers' || req.role !== 'search-siglip2') {
     post({
       type: 'ready',
       modelId: entry.id,
@@ -115,7 +99,7 @@ async function handleInit(req: Extract<WorkerRequest, { type: 'init' }>): Promis
     return;
   }
 
-  const loaded = await loadClipEmbedders(req.role, entry.hfId, req.modelsDir, { allowRemote: false });
+  const loaded = await loadSiglipEmbedders(req.role, entry.hfId, req.modelsDir, { allowRemote: false });
   activeRole = req.role;
   activeModelId = loaded.modelId;
   embedImage = loaded.embedImage;
@@ -126,7 +110,7 @@ async function handleInit(req: Extract<WorkerRequest, { type: 'init' }>): Promis
 async function handleDownload(req: Extract<WorkerRequest, { type: 'download-model' }>): Promise<void> {
   downloadAborted = false;
   try {
-    if (req.role !== 'search-clip') {
+    if (req.role !== 'search-siglip2') {
       post({
         type: 'download-complete',
         role: req.role,
@@ -134,10 +118,11 @@ async function handleDownload(req: Extract<WorkerRequest, { type: 'download-mode
       });
       return;
     }
-    const loaded = await loadClipEmbedders(req.role, MODEL_CATALOG[req.role].hfId, req.modelsDir, {
+    const loaded = await loadSiglipEmbedders(req.role, MODEL_CATALOG[req.role].hfId, req.modelsDir, {
       allowRemote: true
     });
     activeRole = req.role;
+    activeModelsDir = req.modelsDir;
     activeModelId = loaded.modelId;
     embedImage = loaded.embedImage;
     embedText = loaded.embedText;
@@ -158,7 +143,7 @@ async function handleDownload(req: Extract<WorkerRequest, { type: 'download-mode
 
 async function handleTestModel(req: Extract<WorkerRequest, { type: 'test-model' }>): Promise<void> {
   try {
-    if (req.role !== 'search-clip') {
+    if (req.role !== 'search-siglip2') {
       post({
         type: 'test-result',
         role: req.role,
@@ -200,7 +185,26 @@ async function handleTestModel(req: Extract<WorkerRequest, { type: 'test-model' 
   }
 }
 
+async function loadTagEncoder(modelsDir: string): Promise<EmbedFn> {
+  const { env, pipeline } = await import('@xenova/transformers');
+  env.allowRemoteModels = true;
+  const encoder = await pipeline('feature-extraction', 'Xenova/multilingual-e5-small', {
+    cache_dir: path.join(modelsDir, 'transformers'),
+    quantized: true
+  });
+  return async (text) => {
+    const tensor = await encoder('query: ' + text.trim(), { pooling: 'mean', normalize: true });
+    if (!(tensor.data instanceof Float32Array)) throw new Error('Invalid E5 tensor');
+    const vector = Array.from(tensor.data);
+    if (vector.length !== 384 || !vector.every(Number.isFinite)) throw new Error('Invalid E5 vector');
+    return vector;
+  };
+}
+
+let tagEncoder: Promise<EmbedFn> | undefined;
+
 async function unloadModels(): Promise<void> {
+  tagEncoder = undefined;
   embedImage = null;
   embedText = null;
   activeRole = null;
@@ -245,6 +249,17 @@ process.parentPort?.on('message', (event: { data: WorkerRequest }) => {
           }
           const vector = await embedImage(msg.imagePath);
           post({ type: 'embedding', requestType: 'embed-image', vector });
+          break;
+        }
+        case 'embed-tag': {
+          try {
+            tagEncoder ??= loadTagEncoder(msg.modelsDir);
+            const encode = await tagEncoder;
+            post({ type: 'tag-vector', id: msg.id, vector: await encode(msg.text) });
+          } catch (err) {
+            tagEncoder = undefined;
+            post({ type: 'tag-error', id: msg.id, message: String(err) });
+          }
           break;
         }
         case 'embed-text': {

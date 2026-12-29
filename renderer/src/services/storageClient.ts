@@ -87,6 +87,7 @@ export async function saveVideoFrameToCardFolder(
 export async function storageUpdateCard(
   cardId: string,
   patch: {
+    automaticTags?: boolean;
     tagIds?: string[];
     collectionIds?: string[];
     description?: string;

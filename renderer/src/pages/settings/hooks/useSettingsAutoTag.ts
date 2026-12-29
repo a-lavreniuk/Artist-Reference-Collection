@@ -41,17 +41,9 @@ export function useSettingsAutoTag() {
 
   const enabled = prefs?.aiAutoTagEnabled === true;
   const volume = prefs?.aiAutoTagVolume ?? 50;
+  const precision = prefs?.aiAutoTagPrecision ?? 50;
   const onImport = prefs?.aiAutoTagOnImport === true;
   const createNew = (prefs?.aiAutoTagCatalogMode ?? 'reuse') === 'reuse_create';
-
-  const [videoCaptionOnImport, setVideoCaptionLocal] = useState(
-    () => prefs?.aiVideoCaptionOnImport === true
-  );
-
-  useEffect(() => {
-    if (!prefs) return;
-    setVideoCaptionLocal(prefs.aiVideoCaptionOnImport === true);
-  }, [prefs]);
 
   const setEnabled = useCallback(
     async (next: boolean) => {
@@ -72,6 +64,13 @@ export function useSettingsAutoTag() {
     },
     [baseDisabled, update]
   );
+  const setPrecision = useCallback(
+    async (next: number) => {
+      if (baseDisabled) return;
+      await update({ aiAutoTagPrecision: next });
+    },
+    [baseDisabled, update]
+  );
 
   const setOnImport = useCallback(
     async (next: boolean) => {
@@ -89,15 +88,6 @@ export function useSettingsAutoTag() {
     [baseDisabled, update]
   );
 
-  const setVideoCaptionOnImport = useCallback(
-    async (next: boolean) => {
-      if (baseDisabled) return;
-      setVideoCaptionLocal(next);
-      await update({ aiVideoCaptionOnImport: next });
-    },
-    [baseDisabled, update]
-  );
-
   return {
     ready,
     libraryReady,
@@ -108,14 +98,14 @@ export function useSettingsAutoTag() {
     enableDisabled,
     enabled,
     volume,
+    precision,
     onImport,
     createNew,
-    videoCaptionOnImport,
     setEnabled,
     markModelInstalled,
     setVolume,
+    setPrecision,
     setOnImport,
-    setCreateNew,
-    setVideoCaptionOnImport
+    setCreateNew
   };
 }

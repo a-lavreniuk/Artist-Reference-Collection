@@ -1,8 +1,10 @@
+import { tagAliases, tagKey } from './tagAliases';
+
 export type SuggestTagsMatch = {
   tagId: string;
   name: string;
   score: number;
-  via: 'exact' | 'embedding' | 'created';
+  via: 'exact' | 'embedding' | 'created' | 'wd';
 };
 
 export type AutoTagVolumeParams = {
@@ -28,7 +30,6 @@ export function normalizeTagCandidate(value: string): string {
  */
 export function tagMatchTexts(tag: SuggestTagCatalogEntry): string[] {
   const name = tag.name.trim();
-  const desc = tag.description?.trim() ?? '';
   const texts: string[] = [];
   const seen = new Set<string>();
 
@@ -43,19 +44,16 @@ export function tagMatchTexts(tag: SuggestTagCatalogEntry): string[] {
 
   push(name);
 
-  if (desc) {
-    const sentenceEnd = desc.search(/[.!?…](?:\s|$)/);
-    const shortDesc =
-      sentenceEnd > 0 && sentenceEnd < desc.length - 1 ? desc.slice(0, sentenceEnd + 1).trim() : desc;
-    push(shortDesc);
-    push(desc);
-    push(`${name}. ${shortDesc}`);
-    if (shortDesc !== desc) {
-      push(`${name}. ${desc}`);
-    }
-  }
+  for (const alias of safeAutoTagAliases(tag.description)) push(alias);
 
   return texts;
+}
+
+/** Prose and comma-separated descriptions can describe a broader concept, not a synonym. */
+export function safeAutoTagAliases(description?: string): string[] {
+  const text = description?.trim() ?? '';
+  if (!text || /[,;.!?…\n]/u.test(text)) return [];
+  return tagAliases(text);
 }
 
 /** Префиксы «категория:», которые JoyCaption иногда подставляет вместо плоских меток. */
@@ -118,16 +116,16 @@ export function parseTagCandidates(raw: string): string[] {
   return out;
 }
 
-export function volumeParamsForAutoTag(volume: number): AutoTagVolumeParams {
-  const v = Math.max(0, Math.min(100, Math.round(volume)));
-  // Чуть строже mid/high — меньше ложных CLIP-совпадений в каталоге пользователя.
-  if (v <= 33) return { maxCandidates: 5, minSimilarity: 0.84, promptCount: 5 };
-  if (v <= 66) return { maxCandidates: 10, minSimilarity: 0.76, promptCount: 10 };
-  return { maxCandidates: 16, minSimilarity: 0.68, promptCount: 16 };
+// Calibrated on paired ARC predictions. Compare distinct tags, including runners-up below threshold.
+export function acceptsTagMatch(best: number, runnerUp: number, threshold: number): boolean {
+  return best >= threshold && best - runnerUp >= 0.005;
 }
 
-/** Порог CLIP перед созданием новой метки — ловит синонимы (woman ↔ female). */
-export const AUTO_TAG_CREATE_GUARD_SIMILARITY = 0.65;
+export function volumeParamsForAutoTag(volume: number, precision = 50): AutoTagVolumeParams {
+  const maxCandidates = volume <= 33 ? 5 : volume <= 66 ? 10 : 16;
+  const minSimilarity = (86 + Math.max(0, Math.min(100, precision)) * 0.14) / 100;
+  return { maxCandidates, minSimilarity, promptCount: maxCandidates };
+}
 
 /** Позиции кадров для автотега видео (мс). До 3 кадров. */
 export function videoFrameOffsetsMs(durationMs: number | null): number[] {
@@ -142,82 +140,54 @@ export function videoFrameOffsetsMs(durationMs: number | null): number[] {
   return [...new Set([a, b, c])].sort((x, y) => x - y);
 }
 
-export function buildAutoTagPrompt(promptCount: number): string {
-  return (
-    `Перечисли до ${promptCount} коротких меток на русском через запятую. ` +
-    `Только отдельные слова или короткие словосочетания (1–3 слова). ` +
-    `Без формата «категория: значение», без предложений, нумерации, кавычек и пояснений. ` +
-    `Не дублируй синонимы и уточнения одного понятия ` +
-    `(не пиши одновременно «портрет» и «женский портрет», «неон» и «неоновый свет»). ` +
-    `Предпочитай привычные каталожные формулировки, а не редкие метафоры.`
-  );
-}
+export { buildAutoTagPrompt } from './structuredTags';
 
 export { AUTO_CREATED_CATEGORY_NAME } from '../shared/autoCreatedTagsCategory';
-
-
-function descriptionContainsCandidate(description: string, candidateNorm: string): boolean {
-  const descNorm = normalizeTagCandidate(description);
-  if (!descNorm || !candidateNorm) return false;
-  if (descNorm === candidateNorm) return true;
-  // Целая фраза как отдельный фрагмент (пробелы / знаки).
-  const escaped = candidateNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?:^|[\\s,.;:!?«»"'-])${escaped}(?:$|[\\s,.;:!?«»"'-])`, 'i').test(descNorm);
-}
 
 export function matchCandidatesExact(
   candidates: string[],
   tags: SuggestTagCatalogEntry[],
-  options: { nameOnly?: boolean; alternateNames?: Map<string, string[]> } = {}
-): { matched: SuggestTagsMatch[]; unmatched: string[] } {
-  const byName = new Map<string, SuggestTagCatalogEntry>();
+  options: { nameOnly?: boolean; alternateNames?: Map<string, string[]>; onMatch?: (tagId: string, candidate: string) => void } = {}
+): { matched: SuggestTagsMatch[]; unmatched: string[]; ambiguous: string[] } {
+  const names = new Map<string, SuggestTagCatalogEntry | null>();
+  const aliases = new Map<string, SuggestTagCatalogEntry | null>();
+  const unsafeAliases = new Set<string>();
+  function register(index: typeof names, key: string, tag: SuggestTagCatalogEntry) {
+    // Ambiguous translations must not be resolved by alphabetical order.
+    if (index.has(key) && index.get(key)?.id !== tag.id) index.set(key, null);
+    else index.set(key, tag);
+  }
   for (const tag of tags) {
-    byName.set(normalizeTagCandidate(tag.name), tag);
+    register(names, tagKey(tag.name), tag);
+    if (!options.nameOnly) {
+      const safe = safeAutoTagAliases(tag.description);
+      for (const alias of safe) register(aliases, alias, tag);
+      for (const alias of tagAliases(tag.description)) if (!safe.includes(alias)) unsafeAliases.add(alias);
+    }
   }
 
   const matched: SuggestTagsMatch[] = [];
   const unmatched: string[] = [];
+  const ambiguous: string[] = [];
   const usedIds = new Set<string>();
-
+  // Broad descriptions of people are not sufficient evidence for a specific
+  // catalog concept. An actual catalog name still takes precedence below.
+  const broadPeopleAliases = new Set(['две женщины', 'два мужчины', 'двое мужчин', 'two women', 'two men']);
   for (const candidate of candidates) {
-    const variants = [candidate, ...(options.alternateNames?.get(candidate) ?? [])];
-    let matchedCandidate = false;
-
-    for (const variant of variants) {
-      const candNorm = normalizeTagCandidate(variant);
-      const byExactName = byName.get(candNorm);
-      if (byExactName && !usedIds.has(byExactName.id)) {
-        usedIds.add(byExactName.id);
-        matched.push({ tagId: byExactName.id, name: byExactName.name, score: 1, via: 'exact' });
-        matchedCandidate = true;
-        break;
-      }
-
-      if (options.nameOnly) continue;
-
-      let hit: SuggestTagCatalogEntry | null = null;
-      for (const tag of tags) {
-        if (usedIds.has(tag.id)) continue;
-        for (const text of tagMatchTexts(tag)) {
-          const textNorm = normalizeTagCandidate(text);
-          if (textNorm === candNorm || descriptionContainsCandidate(text, candNorm)) {
-            hit = tag;
-            break;
-          }
-        }
-        if (hit) break;
-      }
-
-      if (hit) {
-        usedIds.add(hit.id);
-        matched.push({ tagId: hit.id, name: hit.name, score: 0.95, via: 'exact' });
-        matchedCandidate = true;
-        break;
-      }
+    const keys = [candidate, ...(options.alternateNames?.get(candidate) ?? [])].map(tagKey);
+    const named = keys.map(key => names.get(key)).find(Boolean);
+    if (!named && (keys.some(key => broadPeopleAliases.has(key) || unsafeAliases.has(key)) || keys.some(key => names.has(key) && names.get(key) === null || aliases.has(key) && aliases.get(key) === null))) {
+      ambiguous.push(candidate);
+      continue;
     }
-
-    if (!matchedCandidate) unmatched.push(candidate);
+    const hit = named ?? keys.map(key => aliases.get(key)).find(Boolean);
+    if (!hit) {
+      unmatched.push(candidate);
+    } else if (!usedIds.has(hit.id)) {
+      usedIds.add(hit.id);
+      matched.push({ tagId: hit.id, name: hit.name, score: named ? 1 : 0.95, via: 'exact' });
+      options.onMatch?.(hit.id, candidate);
+    }
   }
-
-  return { matched, unmatched };
+  return { matched, unmatched, ambiguous };
 }

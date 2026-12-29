@@ -166,6 +166,7 @@ declare global {
       storageUpdateCard: (
         cardId: string,
         patch: {
+          automaticTags?: boolean;
           tagIds?: string[];
           collectionIds?: string[];
           description?: string;
@@ -609,6 +610,12 @@ declare global {
       aiSearchCards?: (params:
         | string
         | {
+            offset?: number;
+            limit?: number;
+            selectedTagIds?: string[];
+            cardIdExact?: string | null;
+            libraryScope?: 'all' | 'untagged' | 'trash';
+            advancedFilters?: object;
             query: string;
             collectionId?: string | null;
             moodboardCardIds?: string[] | null;
@@ -654,10 +661,13 @@ declare global {
               tagId: string;
               name: string;
               score: number;
-              via: 'exact' | 'embedding' | 'created';
+              via: 'exact' | 'embedding' | 'created' | 'wd';
             }>;
             tagIds: string[];
             createdCount: number;
+              sources: { primary: 'ok' | 'empty' | 'error'; wd: 'ok' | 'empty' | 'error' | 'disabled'; matching: 'ok' | 'error' };
+              warnings: string[];
+              ambiguous: string[];
             proposedNew: string[];
           }
         | { ok: false; error: string }
@@ -694,7 +704,7 @@ declare global {
         running?: boolean;
         currentCardId?: string | null;
         currentCardProgress?: number | null;
-        stage?: 'embeddings' | 'captions' | 'tags' | null;
+        stage?: 'embeddings' | 'captions' | 'tags' | 'art' | 'art-vectors' | null;
       }) => void) => () => void;
       onAiIndexComplete?: (cb: (detail: { indexed: number; total: number }) => void) => () => void;
       onAiError?: (cb: (detail: { message: string; fallback?: boolean }) => void) => () => void;

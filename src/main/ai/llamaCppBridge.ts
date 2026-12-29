@@ -1,3 +1,5 @@
+import { relevance, rerankRequest } from './rerankerCore';
+import { tagResponseFormat } from './structuredTags';
 import { readFile } from 'fs/promises';
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import { createServer } from 'net';
@@ -250,7 +252,7 @@ export async function embedTextWithNodeLlama(
   resources: AiResourceSettings
 ): Promise<number[]> {
   const ctx = await ensureQwenTextEmbedder(modelPath, resources);
-  const embedding = await ctx.getEmbeddingFor(text.trim());
+  const embedding = await ctx.getEmbeddingFor(formatQwenEmbedding(text));
   return Array.from(embedding.vector);
 }
 
@@ -617,13 +619,18 @@ async function imageToRawBase64(imagePath: string): Promise<string> {
   return data.toString('base64');
 }
 
+export function formatQwenEmbedding(content: string): string {
+  return "<|im_start|>system\nRepresent the user's input.<|im_end|>\n" +
+    '<|im_start|>user\n' + content.trim() + '<|im_end|>\n<|im_start|>assistant\n';
+}
+
 /** Build llama-server multimodal embedding input (not OpenAI image_url content parts). */
 export function buildMultimodalEmbeddingInput(mediaMarker: string, imageBase64: string): unknown {
   const marker = mediaMarker.trim() || LLAMA_MEDIA_MARKER_DEFAULT;
   const raw = imageBase64.includes(',') ? imageBase64.slice(imageBase64.indexOf(',') + 1) : imageBase64;
   return [
     {
-      prompt_string: marker,
+      prompt_string: formatQwenEmbedding(marker),
       multimodal_data: [raw]
     }
   ];
@@ -728,6 +735,7 @@ export async function embedImageViaServer(
   imagePath: string,
   resources: AiResourceSettings
 ): Promise<number[]> {
+  return enqueueCaption(async () => {
   const session = await ensureLlamaServer(userDataPath, weightsPath, mmprojPath, resources, 'embed');
   const vision = await ensureVisionSafeImagePath(imagePath);
   try {
@@ -773,6 +781,7 @@ export async function embedImageViaServer(
   } finally {
     await vision.dispose();
   }
+  });
 }
 
 export async function embedTextViaServer(
@@ -782,13 +791,14 @@ export async function embedTextViaServer(
   text: string,
   resources: AiResourceSettings
 ): Promise<number[]> {
+  return enqueueCaption(async () => {
   const session = await ensureLlamaServer(userDataPath, weightsPath, mmprojPath, resources, 'embed');
   const res = await fetchLlamaEndpoint(
     `${session.baseUrl}/v1/embeddings`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ input: text.trim(), encoding_format: 'float' })
+      body: JSON.stringify({ input: formatQwenEmbedding(text), encoding_format: 'float' })
     },
     'embeddings(text)'
   );
@@ -797,6 +807,74 @@ export async function embedTextViaServer(
   const vector = extractEmbeddingVector(json);
   if (!vector?.length) throw new Error('Пустой embedding для текста');
   return vector;
+  });
+}
+
+const unsupportedEmbeddingBatches = new Set<string>();
+
+export function extractEmbeddingBatch(payload: unknown, count: number): number[][] | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const data = (payload as { data?: unknown }).data;
+  if (!Array.isArray(data) || data.length !== count) return null;
+  const result: number[][] = new Array(count);
+  for (const item of data) {
+    if (!item || typeof item !== 'object') return null;
+    const { index, embedding } = item as { index?: unknown; embedding?: unknown };
+    if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= count || result[index]) return null;
+    if (!Array.isArray(embedding) || !embedding.length || !embedding.every(x => typeof x === 'number' && Number.isFinite(x))) return null;
+    result[index] = embedding;
+  }
+  return result.every(v => v && v.length === result[0]?.length) ? result : null;
+}
+
+export async function embedTextBatchViaServer(
+  userDataPath: string, weightsPath: string, mmprojPath: string | null,
+  texts: string[], resources: AiResourceSettings
+): Promise<number[][]> {
+  if (!texts.length) return [];
+  if (texts.length > 1 && !unsupportedEmbeddingBatches.has(weightsPath)) {
+    try {
+      return await enqueueCaption(async () => {
+        const session = await ensureLlamaServer(userDataPath, weightsPath, mmprojPath, resources, 'embed');
+        const res = await fetchLlamaEndpoint(`${session.baseUrl}/v1/embeddings`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ input: texts.map(formatQwenEmbedding), encoding_format: 'float' })
+        }, 'embeddings(batch)');
+        const result = extractEmbeddingBatch(await res.json(), texts.length);
+        if (!result) throw new Error('Invalid batch embeddings response');
+        return result;
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (isIndexPauseError(message) || currentAiOpSignal()?.aborted) throw error;
+      unsupportedEmbeddingBatches.add(weightsPath);
+      logAiIndexer('Пакетные эмбеддинги недоступны, продолжаем по одному', { error: message.slice(0, 160) });
+    }
+  }
+  const vectors: number[][] = [];
+  for (const text of texts) vectors.push(await embedTextViaServer(userDataPath, weightsPath, mmprojPath, text, resources));
+  return vectors;
+}
+
+export async function scoreImageViaServer(
+  userDataPath: string, weights: string, projector: string, image: string,
+  resources: AiResourceSettings, query: string
+): Promise<number> {
+  return enqueueCaption(async () => {
+    const session = await ensureLlamaServer(userDataPath, weights, projector, resources, 'chat');
+    const vision = await ensureVisionSafeImagePath(image);
+    try {
+      const res = await fetchLlamaEndpoint(session.baseUrl + '/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(rerankRequest(query, await imageToDataUrl(vision.path)))
+      }, 'reranker');
+      const data = await res.json();
+      return relevance(data.choices[0].logprobs.content[0].top_probs);
+    } finally {
+      await vision.dispose();
+    }
+  });
 }
 
 export async function captionImageViaServer(
@@ -806,14 +884,16 @@ export async function captionImageViaServer(
   imagePath: string,
   resources: AiResourceSettings,
   prompt = JOYCAPTION_INDEX_PROMPT,
-  hooks?: LlamaServerHooks
+  hooks?: LlamaServerHooks,
+  format?: 'tags' | 'art'
 ): Promise<string> {
   return enqueueCaption(async () => {
     const session = await ensureLlamaServer(userDataPath, weightsPath, mmprojPath, resources, 'chat', hooks);
     const vision = await ensureVisionSafeImagePath(imagePath);
     try {
       const dataUrl = await imageToDataUrl(vision.path);
-      logAiIndexer('JoyCaption: запрос подписи', {
+      logAiIndexer('Запрос к визуальной модели', {
+        model: path.basename(weightsPath),
         image: path.basename(imagePath),
         vision: path.basename(vision.path)
       });
@@ -825,7 +905,7 @@ export async function captionImageViaServer(
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            model: 'joycaption',
+            model: path.basename(weightsPath),
             messages: [
               {
                 role: 'user',
@@ -835,8 +915,9 @@ export async function captionImageViaServer(
                 ]
               }
             ],
-            temperature: 0.2,
-            max_tokens: JOYCAPTION_MAX_TOKENS
+            ...(format === 'tags' || format === 'art'
+              ? { temperature: 0, max_tokens: 768, response_format: format === 'tags' ? tagResponseFormat : (await import('./artAnalysis')).artResponseFormat }
+              : { temperature: 0.2, max_tokens: JOYCAPTION_MAX_TOKENS })
           })
         },
         'caption'
@@ -851,7 +932,7 @@ export async function captionImageViaServer(
         const text = content.map((part) => part.text ?? '').join(' ').trim();
         if (text) return text;
       }
-      throw new Error('JoyCaption вернул пустой ответ');
+      throw new Error('Модель вернула пустой ответ');
     } finally {
       await vision.dispose();
     }

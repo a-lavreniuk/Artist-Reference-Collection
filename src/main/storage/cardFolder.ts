@@ -134,6 +134,10 @@ export async function moveOriginalToCard(
 }
 
 export async function writeCardJson(libraryRoot: string, card: CardJsonV1): Promise<void> {
+  if (card.automaticTagIds) {
+    card.automaticTagIds = card.automaticTagIds.filter(id => card.tagIds.includes(id));
+    if (!card.automaticTagIds.length) delete card.automaticTagIds;
+  }
   await atomicWriteJsonFile(cardJsonAbs(libraryRoot, card.id), card);
 }
 

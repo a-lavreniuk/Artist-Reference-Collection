@@ -6,7 +6,7 @@ import { pipeline } from 'stream/promises';
 import { Readable } from 'stream';
 
 import type { ModelCatalogEntry, ModelFileSpec } from './types';
-import { llamaModelsDir } from './modelManager';
+import { catalogFilesDir, llamaModelsDir } from './modelManager';
 import { assertEnoughDiskSpace } from '../storage/diskSpace';
 
 export type DownloadProgressInfo = {
@@ -17,11 +17,11 @@ export type DownloadProgressInfo = {
 
 function hfResolveUrl(hfId: string, filename: string, hfRevision?: string): string {
   const revision = hfRevision?.trim() || 'main';
-  return `https://huggingface.co/${hfId}/resolve/${revision}/${encodeURIComponent(filename)}`;
+  return `https://huggingface.co/${hfId}/resolve/${revision}/${filename.split('/').map(encodeURIComponent).join('/')}`;
 }
 
-function catalogDestDir(userDataPath: string, _entry: ModelCatalogEntry): string {
-  return llamaModelsDir(userDataPath);
+function catalogDestDir(userDataPath: string, entry: ModelCatalogEntry): string {
+  return catalogFilesDir(userDataPath, entry);
 }
 
 let activeAbort: AbortController | null = null;
@@ -112,11 +112,12 @@ export async function downloadHfFile(
   hfRevision: string | undefined,
   onProgress?: (info: DownloadProgressInfo) => void,
   progressOffset = 0,
-  progressWeight = HF_FILE_PROGRESS_SCALE
+  progressWeight = HF_FILE_PROGRESS_SCALE,
+  remoteFilename = filename
 ): Promise<string> {
   await mkdir(destDir, { recursive: true });
   const destPath = path.join(destDir, filename);
-  const url = hfResolveUrl(hfId, filename, hfRevision);
+  const url = hfResolveUrl(hfId, remoteFilename, hfRevision);
 
   let existingBytes = 0;
   try {

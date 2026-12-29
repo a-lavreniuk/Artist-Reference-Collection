@@ -42,7 +42,8 @@ export function useGalleryRemoteSearchFeed(params: UseGalleryRemoteSearchFeedPar
   const aiFeed = useAiGalleryFeed(aiQuery, libraryReady && isAiSearch, sort, {
     collectionId: feedQuery.collectionId ?? null,
     moodboardCardIds: feedQuery.moodboardCardIds ?? null,
-    scopeCardIds: clientScope
+    scopeCardIds,
+    feedQuery
   });
   const colorFeed = useColorGalleryFeed(
     colorHex,

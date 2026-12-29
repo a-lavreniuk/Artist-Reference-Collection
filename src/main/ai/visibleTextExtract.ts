@@ -6,7 +6,7 @@
 import { app } from 'electron';
 
 import { readAppPreferences } from '../appPreferences';
-import { generateJoyCaption } from './joyCaption';
+import { generateQwenCaption } from './qwenCaption';
 import type { AiResourceSettings } from './types';
 import {
   VISIBLE_TEXT_EXTRACT_PROMPT,
@@ -37,7 +37,7 @@ export async function extractVisibleTextFromImage(
 ): Promise<string> {
   const userData = app.getPath('userData');
   const resources = await readResources();
-  const raw = await generateJoyCaption(
+  const raw = await generateQwenCaption(
     userData,
     imagePath,
     resources,

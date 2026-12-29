@@ -11,7 +11,7 @@ vi.mock('electron', () => ({
 }));
 
 import { closeLibraryDb, openLibraryDb } from '../db';
-import { listCardIdsAroundFromDb, listCardIdsFromDb } from '../libraryStorage';
+import { gallerySearchScope, listCardIdsAroundFromDb, listCardIdsFromDb } from '../libraryStorage';
 
 function canOpenSqlite(): boolean {
   try {
@@ -40,8 +40,10 @@ describe.skipIf(!sqliteOk)('listCardIdsFromDb', () => {
         INSERT INTO cards (id, type, added_at, original_rel, thumb_s_rel, thumb_m_rel, thumb_l_rel, is_deleted)
         WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<60)
         SELECT 'c'||i, 'image', printf('%04d', i%7), '', '', '', '', i%3=0 FROM seq;
-        INSERT INTO card_tags VALUES ('c1','a'), ('c1','b'), ('c2','a'), ('c3','a');
+        INSERT INTO card_tags (card_id, tag_id) VALUES ('c1','a'), ('c1','b'), ('c2','a'), ('c3','a');
       `);
+      expect([...gallerySearchScope(db, { offset: 0, limit: 1, selectedTagIds: ['a'] })].sort()).toEqual(['c1','c2']);
+      expect(gallerySearchScope(db, { offset: 0, limit: 1, moodboardCardIds: [] }).size).toBe(0);
       for (const direction of ['asc', 'desc'] as const) {
         for (const libraryScope of ['all', 'trash', 'untagged'] as const) {
           const params = { offset: 0, limit: 100, libraryScope, sort: { field: 'addedAt' as const, direction } };
