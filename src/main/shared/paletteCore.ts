@@ -372,14 +372,14 @@ export function buildPaletteFromRgba(
 }
 
 export function buildPaletteFromRaw(
-  data: Buffer | Uint8Array,
+  data: Uint8Array,
   width: number,
   height: number,
   channels: number,
   mode: PaletteMode = 'search'
 ): PaletteSwatch[] {
   const pixels: Rgb[] = [];
-  const bytes = data instanceof Buffer ? data : Buffer.from(data);
+  const bytes = data;
   const stride = width * height * channels;
 
   for (let i = 0; i < stride; i += channels) {

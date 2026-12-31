@@ -1,4 +1,7 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { safeErrorSummary } from './privateLog';
+import { existingChild, isInsideLibrary } from './media/arcMediaPath';
+import { arcIpc } from './arcIpc';
+import { app, BrowserWindow, dialog, shell } from 'electron';
 import type { OpenDialogOptions } from 'electron';
 import fs from 'fs';
 import { copyFile, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'fs/promises';
@@ -11,7 +14,7 @@ import {
   syncArcMediaServerLibraryRoot,
   syncArcMediaServerLibraryRoots
 } from './media/mediaServerHost';
-import { allowMediaStagingPaths, isAllowedStagingAbsPath, isTrashableAbsPath, registerMediaStagingToken } from './media/mediaStagingTokens';
+import { allowMediaStagingPaths, resolveStagingPath, isTrashableAbsPath, registerMediaStagingToken } from './media/mediaStagingTokens';
 import { consumeDestructiveConfirm, issueDestructiveConfirm } from './destructiveConfirm';
 import type { DestructiveConfirmKind } from './destructiveConfirm';
 import { acquireMaintenanceLock, isMaintenanceLocked, releaseMaintenanceLock } from './maintenanceLock';
@@ -106,13 +109,6 @@ function showOpenDialogAttached(options: OpenDialogOptions) {
     return dialog.showOpenDialog(p, options);
   }
   return dialog.showOpenDialog(options);
-}
-
-function isInsideLibrary(libRoot: string, candidateAbs: string): boolean {
-  const root = path.resolve(libRoot);
-  const cand = path.resolve(candidateAbs);
-  const rel = path.relative(root, cand);
-  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
 /** Все файлы под `media/` с путями относительно корня библиотеки (`media/...`). */
@@ -211,7 +207,7 @@ export function registerArcIpc(): void {
   if (ipcRegistered) return;
   ipcRegistered = true;
 
-  ipcMain.on('arc:set-active-media-tab', (event, tab: unknown) => {
+  arcIpc.on('arc:set-active-media-tab', (event, tab: unknown) => {
     if (tab === 'gallery' || tab === 'collections' || tab === 'moodboard') {
       setActiveMediaTabAndSync(tab);
     } else {
@@ -220,16 +216,16 @@ export function registerArcIpc(): void {
     event.returnValue = null;
   });
 
-  ipcMain.on('arc:get-media-server-origin', (event) => {
+  arcIpc.on('arc:get-media-server-origin', (event) => {
     event.returnValue = getArcMediaServerOrigin();
   });
 
-  ipcMain.on('arc:navigation-begin', (event) => {
+  arcIpc.on('arc:navigation-begin', (event) => {
     beginNavigationEpoch();
     event.returnValue = null;
   });
 
-  ipcMain.on('arc:navigation-end', (event) => {
+  arcIpc.on('arc:navigation-end', (event) => {
     endNavigationEpoch();
     event.returnValue = null;
   });
@@ -237,7 +233,7 @@ export function registerArcIpc(): void {
   registerStorageIpc(readLibraryRootFromDisk, assertNotMaintenance);
   registerDuplicateIpc(readLibraryRootFromDisk, assertNotMaintenance);
 
-  ipcMain.handle('arc:maintenance-begin', async (_e, opts?: { silentUi?: boolean; reason?: unknown }) => {
+  arcIpc.handle('arc:maintenance-begin', async (_e, opts?: { silentUi?: boolean; reason?: unknown }) => {
     const reason = typeof opts?.reason === 'string' ? opts.reason.trim().slice(0, 64) : '';
     const token = acquireMaintenanceLock({
       silentUi: Boolean(opts?.silentUi),
@@ -246,7 +242,7 @@ export function registerArcIpc(): void {
     return { ok: true as const, token };
   });
 
-  ipcMain.handle('arc:maintenance-end', async (_e, token?: unknown) => {
+  arcIpc.handle('arc:maintenance-end', async (_e, token?: unknown) => {
     if (typeof token !== 'string' || !token.trim()) {
       return { ok: false as const, error: 'Нужен токен обслуживания' };
     }
@@ -257,7 +253,7 @@ export function registerArcIpc(): void {
     return { ok: true as const };
   });
 
-  ipcMain.handle('arc:request-destructive-confirm', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:request-destructive-confirm', async (_e, payload: unknown) => {
     const body = payload as { kind?: unknown; binding?: unknown; uses?: unknown } | null;
     const kind = body?.kind;
     const allowed: DestructiveConfirmKind[] = [
@@ -275,13 +271,13 @@ export function registerArcIpc(): void {
     return { ok: true as const, token };
   });
 
-  ipcMain.handle('arc:get-library-path', async () => readLibraryRootFromDisk());
+  arcIpc.handle('arc:get-library-path', async () => readLibraryRootFromDisk());
 
-  ipcMain.handle('arc:list-libraries', async () => {
+  arcIpc.handle('arc:list-libraries', async () => {
     try {
       await repairLibraryRegistryIfNeeded();
     } catch (err) {
-      console.error('[ARC] repairLibraryRegistryIfNeeded:', err);
+      console.error('[ARC] repairLibraryRegistryIfNeeded:', safeErrorSummary(err));
     }
     const items = listLibrariesFromConfig();
     const withCounts = items.map((item) => {
@@ -302,9 +298,9 @@ export function registerArcIpc(): void {
     return { ok: true as const, libraries: withCounts };
   });
 
-  ipcMain.handle('arc:get-library-migration-status', async () => getMigrationStatus());
+  arcIpc.handle('arc:get-library-migration-status', async () => getMigrationStatus());
 
-  ipcMain.handle('arc:complete-library-wrap-migration', async (_e, name: unknown) => {
+  arcIpc.handle('arc:complete-library-wrap-migration', async (_e, name: unknown) => {
     assertNotMaintenance();
     if (typeof name !== 'string') {
       return { ok: false as const, error: 'Некорректное имя' };
@@ -316,7 +312,7 @@ export function registerArcIpc(): void {
     return { ok: true as const };
   });
 
-  ipcMain.handle('arc:create-library-in-container', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:create-library-in-container', async (_e, payload: unknown) => {
     assertNotMaintenance();
     const body = payload as { name?: unknown; parentHint?: unknown } | null;
     const name = typeof body?.name === 'string' ? body.name : '';
@@ -327,14 +323,14 @@ export function registerArcIpc(): void {
     try {
       await ensureLibraryReady(created.library.path);
     } catch (err) {
-      console.error('[ARC] ensureLibraryReady new library:', err);
+      console.error('[ARC] ensureLibraryReady new library:', safeErrorSummary(err));
     }
     const activeRoot = readLibraryRootSync();
     if (activeRoot) await finalizeLibraryPathChange(activeRoot, true);
     return { ok: true as const, library: created.library };
   });
 
-  ipcMain.handle('arc:switch-active-library', async (_e, libraryId: unknown) => {
+  arcIpc.handle('arc:switch-active-library', async (_e, libraryId: unknown) => {
     assertNotMaintenance();
     if (typeof libraryId !== 'string' || !libraryId.trim()) {
       return { ok: false as const, error: 'Некорректный id' };
@@ -345,7 +341,7 @@ export function registerArcIpc(): void {
     return { ok: true as const, path: switched.path };
   });
 
-  ipcMain.handle('arc:open-library-or-container', async (_e, absPath: unknown) => {
+  arcIpc.handle('arc:open-library-or-container', async (_e, absPath: unknown) => {
     assertNotMaintenance();
     if (typeof absPath !== 'string' || !absPath.trim()) {
       return { ok: false as const, error: 'Пустой путь' };
@@ -356,7 +352,7 @@ export function registerArcIpc(): void {
     return { ok: true as const, path: opened.path };
   });
 
-  ipcMain.handle('arc:rename-library', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:rename-library', async (_e, payload: unknown) => {
     assertNotMaintenance();
     const body = payload as { id?: unknown; name?: unknown } | null;
     const id = typeof body?.id === 'string' ? body.id : '';
@@ -368,7 +364,7 @@ export function registerArcIpc(): void {
     return { ok: true as const, library: renamed.library };
   });
 
-  ipcMain.handle('arc:delete-library', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:delete-library', async (_e, payload: unknown) => {
     assertNotMaintenance();
     const body = payload as { id?: unknown; mode?: unknown; confirmToken?: unknown } | null;
     const id = typeof body?.id === 'string' ? body.id : '';
@@ -385,7 +381,7 @@ export function registerArcIpc(): void {
     return { ok: true as const, switchedToId: deleted.switchedToId };
   });
 
-  ipcMain.handle('arc:reorder-libraries', async (_e, orderedIds: unknown) => {
+  arcIpc.handle('arc:reorder-libraries', async (_e, orderedIds: unknown) => {
     assertNotMaintenance();
     if (!Array.isArray(orderedIds) || !orderedIds.every((id) => typeof id === 'string')) {
       return { ok: false as const, error: 'Некорректный порядок' };
@@ -393,11 +389,11 @@ export function registerArcIpc(): void {
     return reorderLibraries(orderedIds as string[]);
   });
 
-  ipcMain.handle('arc:get-library-container-name', async () => LIBRARY_CONTAINER_FOLDER_NAME);
+  arcIpc.handle('arc:get-library-container-name', async () => LIBRARY_CONTAINER_FOLDER_NAME);
 
-  ipcMain.handle('arc:get-parent-library-path', async () => readParentLibraryPathSync());
+  arcIpc.handle('arc:get-parent-library-path', async () => readParentLibraryPathSync());
 
-  ipcMain.handle('arc:set-library-path', async (_e, absPath: unknown) => {
+  arcIpc.handle('arc:set-library-path', async (_e, absPath: unknown) => {
     assertNotMaintenance();
     if (typeof absPath !== 'string' || !absPath.trim()) {
       return { ok: false as const, error: 'Пустой путь' };
@@ -418,7 +414,7 @@ export function registerArcIpc(): void {
     }
   });
 
-  ipcMain.handle('arc:create-library-folder', async () => {
+  arcIpc.handle('arc:create-library-folder', async () => {
     assertNotMaintenance();
     // Dev/prod quick-create: Documents / Библиотека ARC / default child name
     const parent = app.getPath('documents');
@@ -432,7 +428,7 @@ export function registerArcIpc(): void {
       try {
         await ensureLibraryReady(created.library.path);
       } catch (err) {
-        console.error('[ARC] ensureLibraryReady new library:', err);
+        console.error('[ARC] ensureLibraryReady new library:', safeErrorSummary(err));
       }
       const activeRoot = readLibraryRootSync();
       if (activeRoot) await finalizeLibraryPathChange(activeRoot, true);
@@ -450,7 +446,7 @@ export function registerArcIpc(): void {
     }
   });
 
-  ipcMain.handle('arc:validate-library-folder', async (_e, absPath: unknown) => {
+  arcIpc.handle('arc:validate-library-folder', async (_e, absPath: unknown) => {
     if (typeof absPath !== 'string' || !absPath.trim()) {
       return { ok: false as const, valid: false as const };
     }
@@ -472,7 +468,7 @@ export function registerArcIpc(): void {
     }
   });
 
-  ipcMain.handle('arc:pick-library-folder', async () => {
+  arcIpc.handle('arc:pick-library-folder', async () => {
     const res = await showOpenDialogAttached({
       properties: ['openDirectory', 'createDirectory']
     });
@@ -480,11 +476,11 @@ export function registerArcIpc(): void {
     return res.filePaths[0] ?? null;
   });
 
-  ipcMain.handle('arc:get-default-library-parent', async () => app.getPath('documents'));
+  arcIpc.handle('arc:get-default-library-parent', async () => app.getPath('documents'));
 
-  ipcMain.handle('arc:get-default-library-folder-name', async () => getDefaultLibraryFolderName());
+  arcIpc.handle('arc:get-default-library-folder-name', async () => getDefaultLibraryFolderName());
 
-  ipcMain.handle('arc:read-metadata', async () => {
+  arcIpc.handle('arc:read-metadata', async () => {
     const root = await readLibraryRootFromDisk();
     if (!root) return null;
     await ensureLibraryFilenamesMigrated(root);
@@ -502,7 +498,7 @@ export function registerArcIpc(): void {
     }
   });
 
-  ipcMain.handle('arc:write-metadata', async (_e, data: unknown) => {
+  arcIpc.handle('arc:write-metadata', async (_e, data: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRootFromDisk();
     if (!root) throw new Error('Библиотека не выбрана');
@@ -518,7 +514,7 @@ export function registerArcIpc(): void {
     await rename(tmp, dest);
   });
 
-  ipcMain.handle('arc:pick-image-files', async () => {
+  arcIpc.handle('arc:pick-image-files', async () => {
     const res = await showOpenDialogAttached({
       properties: ['openFile', 'multiSelections'],
       filters: [{ name: 'Изображения', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp'] }]
@@ -528,25 +524,26 @@ export function registerArcIpc(): void {
     return res.filePaths;
   });
 
-  ipcMain.handle('arc:pick-media-files', async () => pickMediaFilesForImport({ attachToWindow: true }));
+  arcIpc.handle('arc:pick-media-files', async () => pickMediaFilesForImport({ attachToWindow: true }));
 
-  ipcMain.handle('arc:classify-dropped-paths', async (_e, absolutePaths: unknown) => {
+  arcIpc.handle('arc:classify-dropped-paths', async (_e, absolutePaths: unknown) => {
     if (!Array.isArray(absolutePaths) || !absolutePaths.every((x) => typeof x === 'string')) {
       throw new Error('Неверный список путей');
     }
     const paths = absolutePaths as string[];
-    allowMediaStagingPaths(paths);
     const { classifyDroppedPaths } = await import('./importPathUtils');
-    return classifyDroppedPaths(paths);
+    const result = await classifyDroppedPaths(paths);
+    allowMediaStagingPaths([...result.files, ...result.directories]);
+    return result;
   });
 
-  ipcMain.handle('arc:list-importable-files-in-directory', async (_e, folderPath: unknown) => {
+  arcIpc.handle('arc:list-importable-files-in-directory', async (_e, folderPath: unknown) => {
     if (typeof folderPath !== 'string' || !folderPath.trim()) {
       throw new Error('Неверный путь к папке');
     }
-    const resolvedFolder = path.resolve(folderPath.trim());
     const libraryRoot = readLibraryRootSync();
-    if (!isAllowedStagingAbsPath(resolvedFolder, libraryRoot)) {
+    const resolvedFolder = await resolveStagingPath(path.resolve(folderPath.trim()), libraryRoot);
+    if (!resolvedFolder) {
       throw new Error('Папка недоступна для импорта');
     }
     const { listImportableFilesInDirectoryRoot } = await import('./importPathUtils');
@@ -555,31 +552,31 @@ export function registerArcIpc(): void {
     return files;
   });
 
-  ipcMain.handle('arc:to-file-url', async (_e, relativePath: unknown) => {
+  arcIpc.handle('arc:to-file-url', async (_e, relativePath: unknown) => {
     if (typeof relativePath !== 'string') return null;
     const root = readLibraryRootSync();
     return resolvePathToMediaUrl(relativePath, root, isVideoExt, getArcMediaServerOrigin());
   });
 
-  ipcMain.handle('arc:to-file-urls', async (_e, relativePaths: unknown) => {
+  arcIpc.handle('arc:to-file-urls', async (_e, relativePaths: unknown) => {
     if (!Array.isArray(relativePaths)) return {};
     const paths = relativePaths.filter((p): p is string => typeof p === 'string');
     const root = readLibraryRootSync();
     return resolvePathsToMediaUrls(paths, root, isVideoExt, getArcMediaServerOrigin());
   });
 
-  ipcMain.handle('arc:register-media-staging-token', async (_e, absPath: unknown) => {
+  arcIpc.handle('arc:register-media-staging-token', async (_e, absPath: unknown) => {
     if (typeof absPath !== 'string' || !absPath.trim()) return null;
     return registerMediaStagingToken(absPath.trim(), readLibraryRootSync());
   });
 
-  ipcMain.handle('arc:delete-file-if-inside-library', async (_e, relativePath: unknown) => {
+  arcIpc.handle('arc:delete-file-if-inside-library', async (_e, relativePath: unknown) => {
     assertNotMaintenance();
     if (typeof relativePath !== 'string') return;
     const root = await readLibraryRootFromDisk();
     if (!root) return;
-    const abs = path.resolve(root, relativePath.replace(/\//g, path.sep));
-    if (!isInsideLibrary(root, abs)) return;
+    const abs = await existingChild(root, path.resolve(root, relativePath.replace(/\//g, path.sep)), true);
+    if (!abs) return;
     try {
       await unlink(abs);
     } catch {
@@ -587,20 +584,15 @@ export function registerArcIpc(): void {
     }
   });
 
-  ipcMain.handle('arc:show-absolute-in-folder', async (_e, absPath: unknown) => {
+  arcIpc.handle('arc:show-absolute-in-folder', async (_e, absPath: unknown) => {
     if (typeof absPath !== 'string' || !absPath.trim()) return;
     const abs = path.resolve(absPath.trim());
     const libraryRoot = readLibraryRootSync();
     const parentLibrary = readParentLibraryPathSync();
     const allowed =
-      (libraryRoot && (path.resolve(libraryRoot) === abs || isInsideLibrary(libraryRoot, abs))) ||
-      (parentLibrary &&
-        (path.resolve(parentLibrary) === abs ||
-          (() => {
-            const rel = path.relative(path.resolve(parentLibrary), abs);
-            return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-          })())) ||
-      isAllowedStagingAbsPath(abs, libraryRoot);
+      (libraryRoot && path.resolve(libraryRoot) === abs) ||
+      (parentLibrary && (path.resolve(parentLibrary) === abs || await existingChild(parentLibrary, abs))) ||
+      await resolveStagingPath(abs, libraryRoot);
     if (!allowed) return;
     try {
       const st = await stat(abs);
@@ -624,20 +616,20 @@ export function registerArcIpc(): void {
       }
       shell.showItemInFolder(abs);
     } catch {
-      shell.openPath(abs);
+      return;
     }
   });
 
-  ipcMain.handle('arc:show-item-in-folder', async (_e, relativePath: unknown) => {
+  arcIpc.handle('arc:show-item-in-folder', async (_e, relativePath: unknown) => {
     if (typeof relativePath !== 'string') return;
     const root = await readLibraryRootFromDisk();
     if (!root) return;
-    const abs = path.resolve(root, relativePath.replace(/\//g, path.sep));
-    if (!isInsideLibrary(root, abs)) return;
+    const abs = await existingChild(root, path.resolve(root, relativePath.replace(/\//g, path.sep)));
+    if (!abs) return;
     shell.showItemInFolder(abs);
   });
 
-  ipcMain.handle('arc:open-external-url', async (_e, url: unknown) => {
+  arcIpc.handle('arc:open-external-url', async (_e, url: unknown) => {
     if (typeof url !== 'string' || !url.trim()) {
       return { ok: false as const, error: 'Пустой URL' };
     }
@@ -660,7 +652,7 @@ export function registerArcIpc(): void {
     }
   });
 
-  ipcMain.handle('arc:save-media-to-folder', async (_e, relativePath: unknown) => {
+  arcIpc.handle('arc:save-media-to-folder', async (_e, relativePath: unknown) => {
     assertNotMaintenance();
     if (typeof relativePath !== 'string') {
       return { ok: false as const, error: 'Некорректный путь к файлу' };
@@ -669,8 +661,8 @@ export function registerArcIpc(): void {
     if (!root) {
       return { ok: false as const, error: 'Библиотека не выбрана' };
     }
-    const sourceAbs = path.resolve(root, relativePath.replace(/\//g, path.sep));
-    if (!isInsideLibrary(root, sourceAbs)) {
+    const sourceAbs = await existingChild(root, path.resolve(root, relativePath.replace(/\//g, path.sep)));
+    if (!sourceAbs) {
       return { ok: false as const, error: 'Файл вне библиотеки' };
     }
     try {
@@ -704,11 +696,11 @@ export function registerArcIpc(): void {
     }
   });
 
-  ipcMain.handle('arc:dir-is-empty', async (_e, absPath: unknown) => {
+  arcIpc.handle('arc:dir-is-empty', async (_e, absPath: unknown) => {
     if (typeof absPath !== 'string' || !absPath.trim()) return false;
     const resolved = path.resolve(absPath.trim());
     const libraryRoot = readLibraryRootSync();
-    if (!isAllowedStagingAbsPath(resolved, libraryRoot)) return false;
+    if (!(await resolveStagingPath(resolved, libraryRoot))) return false;
     try {
       const names = await readdir(resolved);
       return names.length === 0;
@@ -717,7 +709,7 @@ export function registerArcIpc(): void {
     }
   });
 
-  ipcMain.handle(
+  arcIpc.handle(
     'arc:migrate-library',
     async (): Promise<{ ok: false; error: string }> => {
       return {
@@ -728,12 +720,15 @@ export function registerArcIpc(): void {
     }
   );
 
-  ipcMain.handle('arc:trash-path', async (_e, absPath: unknown) => {
+  arcIpc.handle('arc:trash-path', async (_e, absPath: unknown) => {
     if (typeof absPath !== 'string' || !absPath.trim()) return { ok: false as const, error: 'Пустой путь' };
     const resolved = path.resolve(absPath.trim());
     const libraryRoot = readLibraryRootSync();
     // Never trash inside the active library from this channel — only import/auto-import sources.
-    if (libraryRoot && isInsideLibrary(libraryRoot, resolved)) {
+    const physical = await fs.promises.realpath(resolved).catch(() => null);
+    const physicalRoot = libraryRoot ? await fs.promises.realpath(libraryRoot).catch(() => null) : null;
+    if (!physical || (libraryRoot && (!physicalRoot || isInsideLibrary(libraryRoot, resolved) ||
+        physical === physicalRoot || isInsideLibrary(physicalRoot, physical)))) {
       return { ok: false as const, error: 'Нельзя удалить файл библиотеки этим действием' };
     }
     let autoImportFolder: string | null = null;
@@ -746,7 +741,7 @@ export function registerArcIpc(): void {
     } catch {
       /* ignore */
     }
-    if (!isTrashableAbsPath(resolved, autoImportFolder)) {
+    if (!isTrashableAbsPath(resolved) && !(autoImportFolder && await existingChild(autoImportFolder, resolved, true))) {
       return { ok: false as const, error: 'Путь не разрешён для удаления' };
     }
     try {
@@ -760,7 +755,7 @@ export function registerArcIpc(): void {
     }
   });
 
-  ipcMain.handle('arc:clipboard-import-write-temp', async () => {
+  arcIpc.handle('arc:clipboard-import-write-temp', async () => {
     const { writeClipboardImageTemp } = await import('./clipboardImport');
     try {
       return await writeClipboardImageTemp();
@@ -769,16 +764,16 @@ export function registerArcIpc(): void {
     }
   });
 
-  ipcMain.handle('arc:clipboard-read-file-paths', async () => {
+  arcIpc.handle('arc:clipboard-read-file-paths', async () => {
     const { readClipboardOsFilePaths } = await import('./clipboardImport');
     try {
-      return readClipboardOsFilePaths();
+      return await readClipboardOsFilePaths();
     } catch {
       return [];
     }
   });
 
-  ipcMain.handle('arc:clipboard-import-delete-temp', async (_e, absPath: unknown) => {
+  arcIpc.handle('arc:clipboard-import-delete-temp', async (_e, absPath: unknown) => {
     const { deleteClipboardImportTemp } = await import('./clipboardImport');
     if (typeof absPath !== 'string') return { ok: false as const };
     try {
@@ -788,13 +783,13 @@ export function registerArcIpc(): void {
     }
   });
 
-  ipcMain.handle('arc:read-history', async () => {
+  arcIpc.handle('arc:read-history', async () => {
     const root = await readLibraryRootFromDisk();
     if (!root) return [];
     return readHistory(root);
   });
 
-  ipcMain.handle('arc:append-history-line', async (_e, message: unknown, segments: unknown) => {
+  arcIpc.handle('arc:append-history-line', async (_e, message: unknown, segments: unknown) => {
     assertNotMaintenance();
     if (typeof message !== 'string' || !message.trim()) return;
     const root = await readLibraryRootFromDisk();
@@ -803,14 +798,14 @@ export function registerArcIpc(): void {
     await appendHistory(root, message.trim(), safeSegments);
   });
 
-  ipcMain.handle('arc:clear-history', async () => {
+  arcIpc.handle('arc:clear-history', async () => {
     assertNotMaintenance();
     const root = await readLibraryRootFromDisk();
     if (!root) return;
     await clearHistory(root);
   });
 
-  ipcMain.handle('arc:verify-library-paths', async (_e, rels: unknown) => {
+  arcIpc.handle('arc:verify-library-paths', async (_e, rels: unknown) => {
     const root = await readLibraryRootFromDisk();
     if (!root) return { missing: [] as string[] };
     if (!Array.isArray(rels)) return { missing: [] as string[] };
@@ -818,8 +813,8 @@ export function registerArcIpc(): void {
     for (const r of rels) {
       if (typeof r !== 'string' || !r.trim()) continue;
       const rel = r.replace(/\\/g, '/');
-      const abs = path.resolve(root, rel.split('/').join(path.sep));
-      if (!isInsideLibrary(root, abs)) {
+      const abs = await existingChild(root, path.resolve(root, rel.split('/').join(path.sep)));
+      if (!abs) {
         missing.push(rel);
         continue;
       }
@@ -834,7 +829,7 @@ export function registerArcIpc(): void {
   });
 
 
-  ipcMain.handle('arc:sum-library-files-bytes', async (_e, rels: unknown) => {
+  arcIpc.handle('arc:sum-library-files-bytes', async (_e, rels: unknown) => {
     const root = await readLibraryRootFromDisk();
     if (!root) return { ok: false as const, error: 'Библиотека не выбрана' };
     if (!Array.isArray(rels)) return { ok: false as const, error: 'Некорректные параметры' };
@@ -845,8 +840,8 @@ export function registerArcIpc(): void {
       const rel = item.replace(/\\/g, '/');
       if (seen.has(rel)) continue;
       seen.add(rel);
-      const abs = path.resolve(root, rel.split('/').join(path.sep));
-      if (!isInsideLibrary(root, abs)) continue;
+      const abs = await existingChild(root, path.resolve(root, rel.split('/').join(path.sep)));
+      if (!abs) continue;
       try {
         const st = await stat(abs);
         if (st.isFile()) totalBytes += st.size;
@@ -857,7 +852,7 @@ export function registerArcIpc(): void {
     return { ok: true as const, totalBytes };
   });
 
-  ipcMain.handle('arc:get-library-disk-stats', async (_e, payload?: unknown) => {
+  arcIpc.handle('arc:get-library-disk-stats', async (_e, payload?: unknown) => {
     const body = payload as { libraryId?: unknown } | null;
     const libraryId = typeof body?.libraryId === 'string' && body.libraryId.trim() ? body.libraryId.trim() : null;
 
@@ -879,7 +874,7 @@ export function registerArcIpc(): void {
     }
   });
 
-  ipcMain.handle('arc:get-library-statistics', async (_e, payload?: unknown) => {
+  arcIpc.handle('arc:get-library-statistics', async (_e, payload?: unknown) => {
     const body = payload as { scope?: unknown } | null;
     const scopeRaw = typeof body?.scope === 'string' ? body.scope.trim() : 'all';
     const scope = scopeRaw || 'all';

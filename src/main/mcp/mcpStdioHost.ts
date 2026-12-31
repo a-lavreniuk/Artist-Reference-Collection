@@ -19,6 +19,7 @@ import { readAppPreferencesSync } from '../appPreferences';
 import { localApiAuthHeaders } from '../localApiAuth';
 import { ARC_MCP_HOST, ARC_MCP_PATH, ARC_MCP_PORT, ARC_MCP_URL } from './constants';
 import { isMcpStdioArgv } from './mcpStdioArgv';
+import { mcpStdioInput } from './mcpStdioInput';
 
 export { isMcpStdioArgv } from './mcpStdioArgv';
 
@@ -90,6 +91,14 @@ async function connectHttpClient(): Promise<Client> {
   return client;
 }
 
+async function closeHttpClient(client: Client): Promise<void> {
+  const transport = client.transport;
+  if (transport instanceof StreamableHTTPClientTransport && transport.sessionId) {
+    await transport.terminateSession().catch(() => undefined);
+  }
+  await client.close().catch(() => undefined);
+}
+
 /**
  * Stdio MCP entry: bridges local client ↔ HTTP MCP in the running ARC GUI process.
  * Does not open a window and must not write to stdout except JSON-RPC.
@@ -120,11 +129,7 @@ export async function runMcpStdioHost(): Promise<void> {
     try {
       return await fn(client);
     } catch (firstErr) {
-      try {
-        await client.close();
-      } catch {
-        /* ignore */
-      }
+      await closeHttpClient(client);
       try {
         client = await connectHttpClient();
         return await fn(client);
@@ -175,7 +180,12 @@ export async function runMcpStdioHost(): Promise<void> {
     )
   );
 
-  const stdio = new StdioServerTransport();
+  const input = mcpStdioInput();
+  const stdio = new StdioServerTransport(input);
+  const disconnected = new Promise<void>((resolve) => {
+    input.once('end', resolve);
+    input.once('close', resolve);
+  });
   await server.connect(stdio);
 
   let consecutiveProbeFails = 0;
@@ -194,17 +204,10 @@ export async function runMcpStdioHost(): Promise<void> {
     });
   }, WATCHDOG_MS);
 
-  await new Promise<void>((resolve) => {
-    stdio.onclose = () => resolve();
-    process.stdin.on('end', () => resolve());
-    process.stdin.on('close', () => resolve());
-  });
+  await disconnected;
 
   clearInterval(watchdog);
-  try {
-    await client.close();
-  } catch {
-    /* ignore */
-  }
+  await server.close().catch(() => undefined);
+  await closeHttpClient(client);
   app.exit(0);
 }

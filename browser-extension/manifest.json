@@ -3,7 +3,7 @@
   "name": "__MSG_extensionName__",
   "description": "__MSG_extensionDescription__",
   "default_locale": "en",
-  "version": "0.1.19",
+  "version": "0.1.20",
   "icons": {
     "16": "icons/icon-32.png",
     "48": "icons/icon-64.png",
@@ -17,10 +17,9 @@
     "service_worker": "background.js",
     "type": "module"
   },
-  "permissions": ["contextMenus", "storage", "alarms", "tabs"],
+  "permissions": ["contextMenus", "storage", "alarms", "activeTab"],
   "host_permissions": [
     "http://127.0.0.1:47896/*",
-    "http://localhost:47896/*",
     "https://*.pinterest.com/*",
     "https://pinterest.com/*",
     "https://*.pinterest.ru/*",
@@ -32,7 +31,7 @@
   ],
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
+      "matches": ["https://*/*", "http://*/*"],
       "js": [
         "lib/sites/urlUtils.js",
         "lib/sites/generic.js",
@@ -61,7 +60,7 @@
   "web_accessible_resources": [
     {
       "resources": ["content.css"],
-      "matches": ["<all_urls>"]
+      "matches": ["https://*/*", "http://*/*"]
     }
   ]
 }

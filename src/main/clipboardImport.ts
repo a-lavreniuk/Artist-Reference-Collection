@@ -1,6 +1,6 @@
 import { clipboard } from 'electron';
-import { existsSync, statSync } from 'fs';
-import { mkdir, unlink, writeFile } from 'fs/promises';
+import sharp from 'sharp';
+import { lstat, mkdir, open, unlink } from 'fs/promises';
 import { randomUUID } from 'crypto';
 import path from 'path';
 
@@ -14,31 +14,30 @@ import {
 
 export { clipboardImportTempDir, isClipboardImportTempPath };
 
-function tryReadBuffer(format: string): Buffer | null {
+const createdFiles = new Set<string>();
+const MAX_PATHS = 4096;
+const MAX_FORMAT_BYTES = 2 * 1024 * 1024;
+
+async function readFormat(item: Electron.ClipboardItem, format: string): Promise<Buffer | null> {
+  const raw = 'electron application/osclipboard;format="' + format + '"';
+  const type = item.types.find(t => t.toLowerCase() === format.toLowerCase() || t.toLowerCase() === raw.toLowerCase());
+  if (!type) return null;
   try {
-    const buf = clipboard.readBuffer(format);
-    if (!buf || buf.length === 0) return null;
-    return buf;
+    const data = await item.getType(type);
+    const limit = format === 'image/png' ? 100 * 1024 * 1024 : MAX_FORMAT_BYTES;
+    if (!('arrayBuffer' in data) || data.size > limit) return null;
+    const bytes = await data.arrayBuffer();
+    return bytes.byteLength <= limit ? Buffer.from(bytes) : null;
   } catch {
     return null;
   }
 }
 
-function tryReadText(format: string): string {
-  try {
-    const raw = clipboard.read(format);
-    return typeof raw === 'string' ? raw : '';
-  } catch {
-    return '';
-  }
-}
-
-function existingFiles(paths: string[]): string[] {
+async function existingFiles(paths: string[]): Promise<string[]> {
   const out: string[] = [];
   for (const abs of uniqueAbsPaths(paths)) {
     try {
-      if (!existsSync(abs)) continue;
-      if (!statSync(abs).isFile()) continue;
+      if (!(await lstat(abs)).isFile()) continue;
       out.push(abs);
     } catch {
       /* ignore unreadable paths */
@@ -51,63 +50,73 @@ function existingFiles(paths: string[]): string[] {
  * File paths copied in Explorer / Finder / file manager.
  * Chromium paste DataTransfer usually does not expose these — only drag-and-drop does.
  */
-export function readClipboardOsFilePaths(): string[] {
+export async function readClipboardOsFilePaths(): Promise<string[]> {
   const collected: string[] = [];
-  const formats = (() => {
-    try {
-      return clipboard.availableFormats().map((f) => String(f));
-    } catch {
-      return [] as string[];
-    }
-  })();
-  const hasFormat = (name: string) =>
-    formats.some((f) => f.toLowerCase() === name.toLowerCase());
-
-  if (process.platform === 'win32') {
-    const hdrop = tryReadBuffer('CF_HDROP');
-    if (hdrop) collected.push(...parseCfHdrop(hdrop));
-    if (collected.length === 0) {
-      const nameW = tryReadBuffer('FileNameW');
-      if (nameW) {
-        const one = parseFileNameW(nameW);
-        if (one) collected.push(one);
+  const items = await clipboard.read();
+  if (items.length > MAX_PATHS) return [];
+  for (const item of items) {
+    const paths: string[] = [];
+    if (process.platform === 'win32') {
+      const hdrop = await readFormat(item, 'CF_HDROP');
+      if (hdrop) paths.push(...parseCfHdrop(hdrop));
+      if (!paths.length) {
+        const name = await readFormat(item, 'FileNameW');
+        const file = name && parseFileNameW(name);
+        if (file) paths.push(file);
       }
     }
-  }
-
-  if (collected.length === 0) {
     for (const format of ['text/uri-list', 'public.file-url']) {
-      if (formats.length > 0 && !hasFormat(format)) continue;
-      const raw = tryReadText(format);
-      if (raw.trim()) collected.push(...parseClipboardUriList(raw));
-      if (collected.length > 0) break;
+      if (paths.length) break;
+      const data = await readFormat(item, format);
+      if (data) paths.push(...parseClipboardUriList(data.toString('utf8')));
     }
+    if (collected.length + paths.length > MAX_PATHS) return [];
+    collected.push(...paths);
   }
-
   return existingFiles(collected);
 }
 
 export async function writeClipboardImageTemp(): Promise<{ ok: true; path: string } | { ok: false }> {
-  const image = clipboard.readImage();
-  if (image.isEmpty()) return { ok: false };
-  const png = image.toPNG();
-  if (!png.length) return { ok: false };
+  const item = (await clipboard.read()).find(entry => entry.types.includes('image/png'));
+  const png = item && await readFormat(item, 'image/png');
+  if (!png?.length) return { ok: false };
+  const meta = await sharp(png, { limitInputPixels: 100_000_000 }).metadata().catch(() => null);
+  if (meta?.format !== 'png') return { ok: false };
   const dir = clipboardImportTempDir();
-  await mkdir(dir, { recursive: true });
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  if (!(await lstat(dir)).isDirectory()) return { ok: false };
   const filePath = path.join(dir, `arc-paste-${randomUUID()}.png`);
-  await writeFile(filePath, png);
+  const file = await open(filePath, 'wx', 0o600);
+  createdFiles.add(filePath);
+  try {
+    try {
+      await file.writeFile(png);
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    await deleteClipboardImportTemp(filePath);
+    throw error;
+  }
   return { ok: true, path: filePath };
 }
 
 export async function deleteClipboardImportTemp(absPath: string): Promise<{ ok: true } | { ok: false }> {
   if (!isClipboardImportTempPath(absPath)) return { ok: false };
   const resolved = path.resolve(absPath.trim());
+  if (!createdFiles.has(resolved)) return { ok: false };
   try {
+    if (!(await lstat(clipboardImportTempDir())).isDirectory()) return { ok: false };
     await unlink(resolved);
+    createdFiles.delete(resolved);
     return { ok: true };
   } catch (err) {
     const code = err && typeof err === 'object' && 'code' in err ? String((err as { code: unknown }).code) : '';
-    if (code === 'ENOENT') return { ok: true };
+    if (code === 'ENOENT') { createdFiles.delete(resolved); return { ok: true }; }
     return { ok: false };
   }
+}
+
+export async function cleanupClipboardImports(): Promise<void> {
+  await Promise.all([...createdFiles].map(deleteClipboardImportTemp));
 }

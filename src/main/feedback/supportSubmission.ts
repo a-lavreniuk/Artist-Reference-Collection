@@ -1,3 +1,4 @@
+import sharp from 'sharp';
 import { fetch, FormData, File } from 'undici';
 import type { DiagnosticJournal } from './diagnosticJournal';
 
@@ -12,7 +13,7 @@ export type SupportRequest = {
 };
 
 function imageType(bytes: Uint8Array): string | null {
-  const b = Buffer.from(bytes);
+  const b = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png';
   if (b.length >= 3 && b[0] === 255 && b[1] === 216 && b[2] === 255) return 'image/jpeg';
   if (b.length >= 12 && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
@@ -30,12 +31,19 @@ export async function submitSupportRequest(request: SupportRequest, version: str
     diagnostics_consent: request.diagnostics ? '1' : '0' };
   for (const [key, value] of Object.entries(fields)) form.set(key, value);
   let total = 0;
+  let uploaded = 0;
+  let index = 0;
   for (const image of request.images) {
     if (!image || typeof image.name !== 'string' || !(image.bytes instanceof Uint8Array)) throw new Error('invalid_image');
     const type = imageType(image.bytes);
     total += image.bytes.byteLength;
     if (!type || image.bytes.byteLength > 5 * 1024 * 1024 || total > 15 * 1024 * 1024) throw new Error('invalid_image');
-    form.append('images[]', new File([image.bytes], image.name.replace(/[\x00-\x1f\x7f/\\]/g, '_').slice(0, 255) || 'image', { type }));
+    // Only the visible image belongs in a ticket. Drop original filenames, EXIF, GPS and comments.
+    const clean = await sharp(image.bytes, { limitInputPixels: 50_000_000 })
+      .timeout({ seconds: 15 }).rotate().toBuffer().catch(() => { throw new Error('invalid_image'); });
+    uploaded += clean.length;
+    if (imageType(clean) !== type || clean.length > 5 * 1024 * 1024 || uploaded > 15 * 1024 * 1024) throw new Error('invalid_image');
+    form.append('images[]', new File([new Uint8Array(clean)], 'image-' + (++index) + '.' + type.slice(6), { type }));
   }
   if (request.diagnostics) {
     const encoded = JSON.stringify(request.diagnostics);

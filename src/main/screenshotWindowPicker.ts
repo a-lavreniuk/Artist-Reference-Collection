@@ -1,4 +1,5 @@
-import { BrowserWindow, ipcMain, screen } from 'electron';
+import { arcIpc, registerArcWindow, isArcDevelopment } from './arcIpc';
+import { BrowserWindow, screen } from 'electron';
 import path from 'path';
 
 import { getWindowAtPoint, shouldExcludeWindowAtPoint } from './screenshotWindowBounds';
@@ -17,7 +18,7 @@ function preloadPath(): string {
 }
 
 function pickerPageUrl(): string {
-  const dev = process.env.NODE_ENV === 'development';
+  const dev = isArcDevelopment();
   if (dev) return 'http://localhost:5173/screenshot-window-picker.html';
   return path.join(__dirname, '..', 'renderer', 'dist', 'screenshot-window-picker.html');
 }
@@ -72,7 +73,7 @@ export function registerScreenshotWindowPickerIpc(): void {
   if (ipcRegistered) return;
   ipcRegistered = true;
 
-  ipcMain.handle('arc:screenshot-window-picker-at-point', (_event, point: unknown) => {
+  arcIpc.handle('arc:screenshot-window-picker-at-point', (_event, point: unknown) => {
     const sanitized = sanitizePoint(point);
     if (!sanitized) return { ok: false as const, window: null };
 
@@ -96,7 +97,7 @@ export function registerScreenshotWindowPickerIpc(): void {
     };
   });
 
-  ipcMain.handle('arc:screenshot-window-picker-confirm', (_event, payload: unknown) => {
+  arcIpc.handle('arc:screenshot-window-picker-confirm', (_event, payload: unknown) => {
     const body =
       payload && typeof payload === 'object' ? (payload as { title?: unknown; nativeId?: unknown }) : null;
     const title = typeof body?.title === 'string' ? body.title.trim() : '';
@@ -109,7 +110,7 @@ export function registerScreenshotWindowPickerIpc(): void {
     return { ok: true };
   });
 
-  ipcMain.handle('arc:screenshot-window-picker-cancel', () => {
+  arcIpc.handle('arc:screenshot-window-picker-cancel', () => {
     finishPicker({ action: 'cancel' });
     return { ok: true };
   });
@@ -151,9 +152,10 @@ export async function openScreenshotWindowPicker(): Promise<ScreenshotWindowPick
         preload: preloadPath(),
         contextIsolation: true,
         nodeIntegration: false,
-        sandbox: false
+        sandbox: true
       }
     });
+    registerArcWindow(win.webContents, 'screenshot-window-picker.html');
 
     overlayWin = win;
 

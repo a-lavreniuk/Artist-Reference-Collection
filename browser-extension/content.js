@@ -21,7 +21,7 @@ const {
   collectArtstationAlbumItems,
   isArtstationArtworkUrl,
   waitForArtstationArtworkMedia,
-  getExtensionUiPrefs,
+  parseExtensionUiPrefs,
   isHoverBlocked
 } = NS;
 
@@ -64,21 +64,17 @@ function hoverBlockedOnPage() {
 }
 
 async function refreshUiPrefs() {
-  if (typeof getExtensionUiPrefs !== 'function') return;
-  uiPrefsCache = await getExtensionUiPrefs();
+  try {
+    uiPrefsCache = parseExtensionUiPrefs(await chrome.runtime.sendMessage({ type: 'arc:get-ui-prefs' }));
+  } catch {
+    uiPrefsCache = null;
+  }
   if (hoverBlockedOnPage()) {
     hideButton();
   }
 }
 
 void refreshUiPrefs();
-if (chrome.storage?.onChanged) {
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== 'local') return;
-    if (!changes?.[NS.EXTENSION_UI_PREFS_KEY]) return;
-    void refreshUiPrefs();
-  });
-}
 
 function isLargeEnough(el) {
   const rect = el.getBoundingClientRect();
@@ -386,6 +382,11 @@ function considerTarget(target) {
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (_sender.id !== chrome.runtime.id) return false;
+  if (message?.type === 'arc:prefs-changed') {
+    void refreshUiPrefs();
+    return false;
+  }
   if (message?.type === 'arc:resolve-save') {
     const payload = resolveSaveFromUrl({
       url: typeof message.url === 'string' ? message.url : '',

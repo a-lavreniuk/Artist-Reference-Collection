@@ -266,7 +266,7 @@ export default function GalleryBoard({
   );
 
   const renderSkeleton = useCallback(
-    (_: string, layout: { height: number }) => {
+    (_: number, layout: { height: number }) => {
       const card = cards[cards.length - 1];
       const style = card ? gallerySkeletonStyle(card) : undefined;
       return (

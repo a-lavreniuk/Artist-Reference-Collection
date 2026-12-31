@@ -1,21 +1,29 @@
+import { arcIpc } from '../arcIpc';
 import path from 'path';
 
-import { ipcMain } from 'electron';
+import { clipboard, type BrowserWindow } from 'electron';
 
-import { readAppPreferencesSync } from '../appPreferences';
+import { readAppPreferencesSync, writeAppPreferences } from '../appPreferences';
 import { localApiAuthHeaders } from '../localApiAuth';
 import { ARC_MCP_PORT, ARC_MCP_URL } from './constants';
 
-let mcpSetupIpcRegistered = false;
-
-export function registerMcpSetupIpc(): void {
-  if (mcpSetupIpcRegistered) return;
-  mcpSetupIpcRegistered = true;
-
-  ipcMain.handle('arc:get-mcp-setup-package', async () => ({
-    ok: true as const,
-    text: buildMcpSetupPackageText()
-  }));
+export function registerCredentialIpc(getWindow: () => BrowserWindow | null | undefined): void {
+  arcIpc.handle('arc:credential-action', async (event, target: unknown, action: unknown) => {
+    const win = getWindow();
+    if (!win || win.isDestroyed() || event.sender !== win.webContents ||
+        event.senderFrame !== win.webContents.mainFrame) return false;
+    if (target !== 'extension' && target !== 'mcp') return false;
+    if (action === 'rotate') {
+      await writeAppPreferences(target === 'extension' ? { localApiSecret: '' } : { mcpApiSecret: '' });
+      return true;
+    }
+    if (action !== 'copy') return false;
+    const prefs = readAppPreferencesSync();
+    const secret = target === 'extension' ? prefs.localApiSecret : prefs.mcpApiSecret;
+    if (!secret) return false;
+    await clipboard.writeText(target === 'extension' ? secret : buildMcpSetupPackageText({ secret }));
+    return true;
+  });
 }
 
 export type McpStdioLaunch = {

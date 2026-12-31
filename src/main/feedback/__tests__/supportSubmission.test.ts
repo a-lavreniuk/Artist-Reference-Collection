@@ -1,3 +1,4 @@
+import sharp from 'sharp';
 import { describe, expect, it, vi } from 'vitest';
 import { submitSupportRequest, SUPPORT_SUBMISSION_URL, type SupportRequest } from '../supportSubmission';
 
@@ -18,12 +19,14 @@ describe('support submission contract', () => {
   });
   it('includes an image and the exact diagnostic snapshot when provided', async () => {
     const input = request();
-    input.images = [{ name: 'test.png', bytes: new Uint8Array([137,80,78,71,13,10,26,10]) }];
+    input.images = [{ name: 'test.png', bytes: await sharp({ create: { width: 4, height: 4, channels: 3, background: 'red' } }).withMetadata().png().toBuffer() }];
     input.diagnostics = { v: 1, events: [{ code: 'app_started', level: 'info', at: 123 }] };
     const send = vi.fn(accepted);
     await submitSupportRequest(input, '0.1.19', 'test-policy', send as never);
     const options = (send.mock.calls[0] as unknown as [string, { body: FormData }])[1];
-    expect(options.body.getAll('images[]')).toHaveLength(1);
+    const uploaded = options.body.get('images[]') as File;
+    expect(uploaded.name).toBe('image-1.png');
+    expect((await sharp(Buffer.from(await uploaded.arrayBuffer())).metadata()).exif).toBeUndefined();
     expect(options.body.get('diagnostics')).toBe(JSON.stringify(input.diagnostics));
   });
   it('rejects missing consent, unconfigured policy, invalid images and server errors', async () => {

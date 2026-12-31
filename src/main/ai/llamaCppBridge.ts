@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { relevance, rerankRequest } from './rerankerCore';
 import { tagResponseFormat } from './structuredTags';
 import { readFile } from 'fs/promises';
@@ -14,6 +15,7 @@ import {
   resolveLlamaServerBinaryFromUserData
 } from './llamaRuntime';
 import { ensureVisionSafeImagePath } from './indexVisionImage';
+import { sanitizeLogText } from '../privateLog';
 import { logAiIndexer } from './aiIndexerLog';
 import {
   LLAMA_IMAGE_MAX_TOKENS,
@@ -49,6 +51,7 @@ type ServerSession = {
   process: ChildProcessWithoutNullStreams;
   port: number;
   baseUrl: string;
+  requestHeaders: () => Record<string, string>;
   /** MTMD placeholder used in multimodal embedding prompts (from env /props). */
   mediaMarker: string;
 };
@@ -276,6 +279,7 @@ function pickFatalServerLog(recentLogs: string[]): string {
 
 async function waitForServerReady(
   baseUrl: string,
+  authorization: string,
   child: ChildProcessWithoutNullStreams,
   timeoutMs = 600_000,
   hooks?: LlamaServerHooks,
@@ -295,7 +299,7 @@ async function waitForServerReady(
       hooks.onStatus(`Ожидание llama-server… ${elapsedSec} с`);
     }
     try {
-      const res = await fetch(`${baseUrl}/health`);
+      const res = await fetch(`${baseUrl}/health`, { headers: { authorization } });
       if (res.ok) {
         logAiIndexer('llama-server готов', { elapsedSec });
         return;
@@ -417,12 +421,16 @@ async function spawnLlamaServerProcess(
   }
 
   const pathEnv = process.env.PATH ?? process.env.Path ?? '';
+  // Keep the per-process key out of command lines, stored preferences and renderer IPC.
+  const apiKey = randomBytes(32).toString('hex');
+  const authorization = 'Bearer ' + apiKey;
   const child = spawn(binary, args, {
     stdio: 'pipe',
     windowsHide: true,
     cwd: runtimeDir,
     env: {
       ...process.env,
+      LLAMA_API_KEY: apiKey,
       PATH: `${runtimeDir}${path.delimiter}${pathEnv}`,
       // Pin marker so multimodal embedding prompts match without racing /props.
       ...(mmprojPath ? { LLAMA_MEDIA_MARKER: LLAMA_MEDIA_MARKER_DEFAULT } : {})
@@ -432,7 +440,7 @@ async function spawnLlamaServerProcess(
   const recentLogs: string[] = [];
 
   child.stderr.on('data', (chunk) => {
-    const line = String(chunk).trim();
+    const line = sanitizeLogText(String(chunk).split(apiKey).join('[redacted]').trim());
     if (!line) return;
     recentLogs.push(line.slice(0, 500));
     if (recentLogs.length > 20) recentLogs.shift();
@@ -460,7 +468,7 @@ async function spawnLlamaServerProcess(
 
   startingChild = child;
   try {
-    await waitForServerReady(baseUrl, child, 600_000, hooks, recentLogs, usingCuda);
+    await waitForServerReady(baseUrl, authorization, child, 600_000, hooks, recentLogs, usingCuda);
   } catch (err) {
     try {
       child.kill();
@@ -473,9 +481,12 @@ async function spawnLlamaServerProcess(
 
   if (startingChild === child) startingChild = null;
   const mediaMarker = mmprojPath
-    ? await resolveServerMediaMarker(baseUrl, LLAMA_MEDIA_MARKER_DEFAULT)
+    ? await resolveServerMediaMarker(baseUrl, authorization, LLAMA_MEDIA_MARKER_DEFAULT)
     : LLAMA_MEDIA_MARKER_DEFAULT;
-  const session: ServerSession = { process: child, port, baseUrl, mediaMarker };
+  const session: ServerSession = {
+    process: child, port, baseUrl, mediaMarker,
+    requestHeaders: () => ({ 'Content-Type': 'application/json', Authorization: authorization })
+  };
   serverSession = session;
   serverConfigKey = configKey;
   return session;
@@ -579,30 +590,21 @@ export async function shutdownLlamaServer(): Promise<void> {
     serverSession = null;
     serverConfigKey = null;
   }
-  if (!child) return;
-  try {
-    child.kill();
-  } catch {
-    /* ignore */
-  }
+  if (!child || child.exitCode != null || child.signalCode != null) return;
   await new Promise<void>((resolve) => {
-    let settled = false;
     const done = () => {
-      if (settled) return;
-      settled = true;
-      child.off('exit', onExit);
+      clearTimeout(timer);
+      child.off('exit', done);
       resolve();
     };
-    const onExit = () => done();
-    child.once('exit', onExit);
-    setTimeout(() => {
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        /* ignore */
+    const timer = setTimeout(() => {
+      if (child.exitCode == null && child.signalCode == null) {
+        try { child.kill('SIGKILL'); } catch { /* already stopped */ }
       }
       done();
     }, 2000);
+    child.once('exit', done);
+    try { child.kill(); } catch { /* force termination on timeout */ }
   });
 }
 
@@ -636,9 +638,9 @@ export function buildMultimodalEmbeddingInput(mediaMarker: string, imageBase64: 
   ];
 }
 
-async function resolveServerMediaMarker(baseUrl: string, fallback: string): Promise<string> {
+async function resolveServerMediaMarker(baseUrl: string, authorization: string, fallback: string): Promise<string> {
   try {
-    const res = await fetch(`${baseUrl}/props`);
+    const res = await fetch(`${baseUrl}/props`, { headers: { authorization } });
     if (!res.ok) return fallback;
     const json = (await res.json()) as { media_marker?: unknown };
     if (typeof json.media_marker === 'string' && json.media_marker.trim()) {
@@ -747,7 +749,7 @@ export async function embedImageViaServer(
         `${session.baseUrl}/v1/embeddings`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: session.requestHeaders(),
           body: JSON.stringify({
             input: multimodal,
             encoding_format: 'float'
@@ -767,7 +769,7 @@ export async function embedImageViaServer(
         `${session.baseUrl}/embeddings`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: session.requestHeaders(),
           body: JSON.stringify({ content: item })
         },
         'embeddings(image)'
@@ -797,7 +799,7 @@ export async function embedTextViaServer(
     `${session.baseUrl}/v1/embeddings`,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: session.requestHeaders(),
       body: JSON.stringify({ input: formatQwenEmbedding(text), encoding_format: 'float' })
     },
     'embeddings(text)'
@@ -837,7 +839,7 @@ export async function embedTextBatchViaServer(
       return await enqueueCaption(async () => {
         const session = await ensureLlamaServer(userDataPath, weightsPath, mmprojPath, resources, 'embed');
         const res = await fetchLlamaEndpoint(`${session.baseUrl}/v1/embeddings`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          method: 'POST', headers: session.requestHeaders(),
           body: JSON.stringify({ input: texts.map(formatQwenEmbedding), encoding_format: 'float' })
         }, 'embeddings(batch)');
         const result = extractEmbeddingBatch(await res.json(), texts.length);
@@ -866,7 +868,7 @@ export async function scoreImageViaServer(
     try {
       const res = await fetchLlamaEndpoint(session.baseUrl + '/v1/chat/completions', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: session.requestHeaders(),
         body: JSON.stringify(rerankRequest(query, await imageToDataUrl(vision.path)))
       }, 'reranker');
       const data = await res.json();
@@ -894,8 +896,7 @@ export async function captionImageViaServer(
       const dataUrl = await imageToDataUrl(vision.path);
       logAiIndexer('Запрос к визуальной модели', {
         model: path.basename(weightsPath),
-        image: path.basename(imagePath),
-        vision: path.basename(vision.path)
+        converted: vision.path !== imagePath
       });
       hooks?.onStatus?.('Генерация подписи к изображению…');
 
@@ -903,7 +904,7 @@ export async function captionImageViaServer(
         `${session.baseUrl}/v1/chat/completions`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: session.requestHeaders(),
           body: JSON.stringify({
             model: path.basename(weightsPath),
             messages: [

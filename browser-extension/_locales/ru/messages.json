@@ -75,6 +75,11 @@
       }
     }
   },
+  "tokenRequired": { "message": "Нужен действующий токен ARC" },
+  "tokenHelp": { "message": "Скопируйте токен в настройках ARC в разделе «Браузерное расширение»." },
+  "tokenPlaceholder": { "message": "Вставьте токен" },
+  "saveToken": { "message": "Сохранить токен" },
+  "queueHelp": { "message": "После запуска ARC с включённым импортом файлы из очереди отправятся в библиотеку." },
   "popupOfflineQueueEmpty": {
     "message": "Очередь пуста."
   },

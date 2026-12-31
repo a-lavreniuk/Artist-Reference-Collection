@@ -1,3 +1,4 @@
+import { safeErrorSummary } from '../privateLog';
 import type Database from 'better-sqlite3';
 import { mkdir, readdir, readFile, stat, unlink } from 'fs/promises';
 import path from 'path';
@@ -461,7 +462,7 @@ async function ensureLibraryReadyInner(root: string): Promise<Database.Database>
   try {
     await ensureCardMetaLayout(root);
   } catch (err) {
-    console.error('[ARC] card Meta layout migrate:', err);
+    console.error('[ARC] card Meta layout migrate:', safeErrorSummary(err));
   }
 
   try {
@@ -470,7 +471,7 @@ async function ensureLibraryReadyInner(root: string): Promise<Database.Database>
     openTagCatalogDb(resolveContainerPath());
     await migrateChildCatalogsToShared();
   } catch (err) {
-    console.error('[ARC] tag catalog migrate:', err);
+    console.error('[ARC] tag catalog migrate:', safeErrorSummary(err));
   }
 
   readyRoots.add(root);
@@ -2418,7 +2419,7 @@ export async function copyVideoFrameToClipboard(
   libraryRoot: string,
   cardId: string,
   frameMs: number,
-  writeImage: (imagePath: string) => void
+  writeImage: (imagePath: string) => void | Promise<void>
 ): Promise<void> {
   const root = path.resolve(libraryRoot);
   const db = await ensureLibraryReady(root);
@@ -2434,7 +2435,7 @@ export async function copyVideoFrameToClipboard(
     await extractVideoFrameToPng(originalAbs, frameTmp, {
       atMs: clampedMs > 0 ? clampedMs : undefined
     });
-    writeImage(frameTmp);
+    await writeImage(frameTmp);
   } finally {
     try {
       await unlink(frameTmp);

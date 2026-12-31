@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useModalDismiss } from '../../motion/useModalDismiss';
 import type { CardRecord } from '../../services/arcSchema';
 import { addSkippedDuplicatePair } from '../../services/db';
 import { buildAbsMediaUrl } from '../gallery/galleryMediaCache';
@@ -48,13 +49,8 @@ export default function ImportDuplicatesModal({
     if (modalRef.current) void hydrateArcNavbarIcons(modalRef.current);
   }, [conflict?.path, conflicts.length]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [busy, onClose]);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const dismiss = useModalDismiss(overlayRef, onClose, busy);
 
   useEffect(() => {
     if (!conflict || !window.arc) return;
@@ -127,9 +123,8 @@ export default function ImportDuplicatesModal({
     <div
       className="arc-duplicates-import-overlay"
       role="presentation"
-      onClick={() => {
-        if (!busy) onClose();
-      }}
+      ref={overlayRef}
+      {...dismiss}
     >
       <FloatingModalPanel
         ref={modalRef}

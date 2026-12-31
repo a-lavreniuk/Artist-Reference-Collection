@@ -13,6 +13,7 @@
   ],
   "exclude": [
     "src/main/**/__tests__/**",
+    "src/main/main.ts",
     "src/main/feedbackShortcut.ts",
     "src/main/feedback/bugReportLink.ts",
     "src/main/feedback/supportSubmission.ts"

@@ -74,8 +74,11 @@ export default function ToastAlert({
 
   useEffect(() => {
     if (!shouldListenEscape) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') requestClose();
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.isComposing) return;
+      if (document.querySelector('[data-arc-dismiss-layer]')) return;
+      event.preventDefault();
+      requestClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -96,7 +99,9 @@ export default function ToastAlert({
         ? {
             onClick: handleActivateClick,
             onKeyDown: (e: KeyboardEvent) => {
+              if (e.target !== e.currentTarget || e.defaultPrevented || e.nativeEvent.isComposing) return;
               if (e.key === 'Enter' || e.key === ' ') {
+                if (e.repeat) return;
                 e.preventDefault();
                 onActivate();
               }

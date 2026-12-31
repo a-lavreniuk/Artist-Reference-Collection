@@ -12,7 +12,7 @@ import { useArcMoodboardLibraryDiag } from './debug/diagHook';
 import { useAppMenuActions } from './hooks/useAppMenuActions';
 
 const BoardPage = lazy(() => import('./pages/BoardPage'));
-const UiKitPage = lazy(() => import('./ui-kit/UiKitPage'));
+const UiKitPage = import.meta.env.DEV ? lazy(() => import('./ui-kit/UiKitPage')) : null;
 const SettingsGeneralPanel = lazy(() =>
   import('./pages/settings/panels/settingsProductPanels').then((m) => ({ default: m.SettingsGeneralPanel }))
 );
@@ -103,7 +103,7 @@ export default function App() {
             <Route path="auto-tag" element={<SettingsAutoTagPanel />} />
             <Route path="updates" element={<SettingsUpdatesPanel />} />
           </Route>
-          <Route path="ui-kit" element={<UiKitPage />} />
+          {UiKitPage && <Route path="ui-kit" element={<UiKitPage />} />}
           <Route path="add" element={<Navigate to="/gallery" replace />} />
         </Route>
         <Route path="/navbar" element={<Navigate to="/gallery" replace />} />

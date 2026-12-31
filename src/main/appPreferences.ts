@@ -1,7 +1,8 @@
-import { app, ipcMain } from 'electron';
+import { arcIpc } from './arcIpc';
+import { app, safeStorage } from 'electron';
 import { randomBytes } from 'crypto';
 import fs from 'fs';
-import { mkdir, readFile, writeFile } from 'fs/promises';
+import { mkdir, rename, unlink, writeFile } from 'fs/promises';
 import path from 'path';
 
 import { applyLaunchAtLogin, shouldStartHiddenInTrayFromLaunch } from './launchAtLogin';
@@ -740,44 +741,203 @@ function applyPatch(current: AppPreferencesV1, patch: Partial<AppPreferencesV1>)
   return next;
 }
 
-export async function readAppPreferences(): Promise<AppPreferencesV1> {
-  if (cached) return cached;
-  try {
-    const raw = JSON.parse(await readFile(prefsPath(), 'utf8')) as Partial<AppPreferencesV1> & Record<string, unknown>;
-    const hadMigrationFlag = typeof raw.aiCaptionOnDemandMigrated === 'boolean' && raw.aiCaptionOnDemandMigrated;
-    const hadAutoTagProductV2 = raw.aiAutoTagProductV2 === true;
-    const needsMcpSecretPersist = !(
-      typeof raw.mcpApiSecret === 'string' && raw.mcpApiSecret.trim().length >= 16
-    );
-    cached = sanitizeFromDisk(raw);
-    if (!hadMigrationFlag || needsMcpSecretPersist || !hadAutoTagProductV2) {
-      const filePath = prefsPath();
-      await mkdir(path.dirname(filePath), { recursive: true });
-      await writeFile(filePath, JSON.stringify(cached, null, 2), 'utf8');
-    }
-  } catch {
-    cached = defaultAppPreferences();
-  }
-  return cached;
+type Tokens = Pick<AppPreferencesV1, 'localApiSecret' | 'mcpApiSecret'>;
+let encryptedTokens: string | undefined;
+let readOnly = false;
+let locked = false;
+let warning: string | null = null;
+
+export function getPreferenceWarning(): string | null {
+  return warning;
 }
 
-export function readAppPreferencesSync(): AppPreferencesV1 {
-  if (cached) return cached;
+function publicPreferences({ localApiSecret, mcpApiSecret, ...settings }: AppPreferencesV1) {
+  return settings;
+}
+
+async function storageReady(): Promise<boolean> {
+  if (!await safeStorage.isAsyncEncryptionAvailable()) return false;
+  return process.platform !== 'linux' || !['basic_text', 'unknown'].includes(safeStorage.getSelectedStorageBackend());
+}
+
+async function seal({ localApiSecret, mcpApiSecret }: Tokens): Promise<string> {
+  if (!await storageReady()) throw new Error('Secure storage unavailable');
+  return (await safeStorage.encryptStringAsync(JSON.stringify({ localApiSecret, mcpApiSecret }))).toString('base64');
+}
+
+const MAX_SETTINGS_BYTES = 8 * 1024 * 1024;
+
+function readSettingsFile(file: string) {
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.size > MAX_SETTINGS_BYTES) throw Error('Invalid settings file');
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+function serialize(prefs: AppPreferencesV1, protectedTokens?: string) {
+  const data = JSON.stringify({ ...publicPreferences(prefs), encryptedTokens: protectedTokens }, null, 2);
+  if (Buffer.byteLength(data) > MAX_SETTINGS_BYTES) throw Error('Settings file too large');
+  return data;
+}
+
+function temporaryPath() {
+  return prefsPath() + '.' + randomBytes(8).toString('hex') + '.tmp';
+}
+
+function backupPath() {
+  return prefsPath() + '.bak';
+}
+
+function replaceSync(target: string, contents: string) {
+  const temp = temporaryPath();
   try {
-    const raw = JSON.parse(fs.readFileSync(prefsPath(), 'utf8')) as Partial<AppPreferencesV1> & Record<string, unknown>;
-    const hadMigrationFlag = typeof raw.aiCaptionOnDemandMigrated === 'boolean' && raw.aiCaptionOnDemandMigrated;
-    const hadAutoTagProductV2 = raw.aiAutoTagProductV2 === true;
-    const needsMcpSecretPersist = !(
-      typeof raw.mcpApiSecret === 'string' && raw.mcpApiSecret.trim().length >= 16
-    );
-    cached = sanitizeFromDisk(raw);
-    if (!hadMigrationFlag || needsMcpSecretPersist || !hadAutoTagProductV2) {
-      const filePath = prefsPath();
-      fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      fs.writeFileSync(filePath, JSON.stringify(cached, null, 2), 'utf8');
+    fs.writeFileSync(temp, contents, { flag: 'wx', mode: 0o600, flush: true });
+    fs.renameSync(temp, target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+      try { fs.unlinkSync(temp); } catch { /* No temporary file. */ }
     }
+    throw error;
+  }
+}
+
+async function replaceFile(target: string, contents: string) {
+  const temp = temporaryPath();
+  try {
+    await writeFile(temp, contents, { flag: 'wx', mode: 0o600, flush: true });
+    await rename(temp, target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') await unlink(temp).catch(() => undefined);
+    throw error;
+  }
+}
+
+function persistMigration(prefs: AppPreferencesV1) {
+  try {
+    fs.mkdirSync(path.dirname(prefsPath()), { recursive: true });
+    const data = serialize(prefs, encryptedTokens);
+    replaceSync(prefsPath(), data);
+    replaceSync(backupPath(), data);
   } catch {
-    cached = defaultAppPreferences();
+    console.warn('[ARC] Could not persist preferences or their backup');
+    warning = 'Не удалось сохранить настройки или их резервную копию. Проверьте свободное место и доступ к папке профиля.';
+  }
+}
+
+// API hosts start only after initialization. Early synchronous callbacks cannot access tokens.
+let initializing: Promise<AppPreferencesV1> | undefined;
+export function readAppPreferencesSync(): AppPreferencesV1 {
+  return cached ?? { ...defaultAppPreferences(), localApiSecret: '', mcpApiSecret: '', importApiEnabled: false, mcpServerEnabled: false };
+}
+
+export async function readAppPreferences(): Promise<AppPreferencesV1> {
+  if (cached) return cached;
+  initializing ??= initializePreferences().finally(() => { initializing = undefined; });
+  return initializing;
+}
+
+async function initializePreferences(): Promise<AppPreferencesV1> {
+  let recovering = false;
+  let refreshTokens = false;
+  let raw: Partial<AppPreferencesV1> & Record<string, unknown> = {};
+  try {
+    raw = readSettingsFile(prefsPath());
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new SyntaxError('Invalid settings');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      // Only a parse error permits recovery. Never overwrite an inaccessible file.
+      try {
+        if (!(error instanceof SyntaxError)) throw error;
+        const backup = readSettingsFile(backupPath());
+        if (typeof backup?.encryptedTokens !== 'string' || !backup.encryptedTokens || backup.version !== 1) {
+          throw new Error('Invalid preference backup');
+        }
+        recovering = true;
+        raw = backup;
+      } catch {
+        readOnly = true;
+        warning = 'Не удалось прочитать настройки. ARC сохранил исходный файл и временно отключил запись настроек.';
+        console.warn('[ARC] Cannot read preferences. Original file preserved.');
+        cached = readAppPreferencesSync();
+        return cached;
+      }
+    }
+  }
+
+  const mixedFormat = 'encryptedTokens' in raw && ('localApiSecret' in raw || 'mcpApiSecret' in raw);
+  if ('encryptedTokens' in raw) {
+    try {
+      if (typeof raw.encryptedTokens !== 'string') {
+        readOnly = true;
+        throw new Error('Unknown token format');
+      }
+      encryptedTokens = raw.encryptedTokens;
+      if (!await storageReady()) throw new Error('Secure storage unavailable');
+      const decoded = await safeStorage.decryptStringAsync(Buffer.from(encryptedTokens, 'base64'));
+      const tokens: Tokens = JSON.parse(decoded.result);
+      refreshTokens = decoded.shouldReEncrypt;
+      for (const key of ['localApiSecret', 'mcpApiSecret'] as const) {
+        if (typeof tokens[key] !== 'string' || tokens[key].trim().length < 16) throw new Error('Invalid token');
+        raw[key] = tokens[key];
+      }
+    } catch {
+      locked = true;
+      if (recovering || !encryptedTokens) readOnly = true;
+      warning = 'ARC не смог расшифровать секреты расширения и MCP. Разблокируйте системное хранилище и перезапустите ARC.';
+      console.warn('[ARC] Cannot unlock API credentials. Restart after unlocking system storage.');
+      cached = { ...sanitizeFromDisk(raw), localApiSecret: '', mcpApiSecret: '' };
+      return cached;
+    }
+  }
+  const parsed = sanitizeFromDisk(raw);
+  if (!encryptedTokens) {
+    try {
+      encryptedTokens = await seal(parsed);
+    } catch {
+      // Preserve existing legacy credentials until the OS vault can accept them.
+      readOnly = Boolean(raw.localApiSecret || raw.mcpApiSecret);
+      warning = readOnly
+        ? 'Системное хранилище недоступно. ARC сохранил старые настройки без изменений. Разблокируйте хранилище и перезапустите ARC для переноса секретов.'
+        : 'Системное хранилище недоступно. Секреты расширения и MCP действуют только до перезапуска ARC.';
+      console.warn('[ARC] Secure storage unavailable. API credentials were not saved.');
+      cached = parsed;
+      return cached;
+    }
+  } else if (refreshTokens) {
+    try {
+      encryptedTokens = await seal(parsed);
+    } catch {
+      // Preserve the working ciphertext until the next successful key rotation.
+      warning = 'Не удалось обновить ключ шифрования. ARC повторит попытку при следующем запуске.';
+    }
+  }
+  cached = parsed;
+  if (recovering) {
+    try {
+      fs.copyFileSync(prefsPath(), prefsPath() + '.corrupt-' + Date.now(), fs.constants.COPYFILE_EXCL);
+      warning = 'ARC восстановил настройки из резервной копии. Повреждённый файл сохранён в папке профиля.';
+    } catch {
+      readOnly = true;
+      warning = 'Не удалось сохранить копию повреждённого файла. Запись настроек отключена.';
+      return cached;
+    }
+  }
+  if (recovering || mixedFormat || refreshTokens || !raw.encryptedTokens || !raw.aiCaptionOnDemandMigrated || raw.aiAutoTagProductV2 !== true) {
+    persistMigration(cached);
+  } else {
+    // A previous migration or rotation may have committed the primary file only.
+    let backupCurrent = false;
+    try {
+      const backup = readSettingsFile(backupPath());
+      backupCurrent = backup?.version === 1 && backup.encryptedTokens === encryptedTokens &&
+        !('localApiSecret' in backup) && !('mcpApiSecret' in backup);
+    } catch { /* Missing or incomplete backup. */ }
+    if (!backupCurrent) {
+      try {
+        replaceSync(backupPath(), serialize(cached, encryptedTokens));
+      } catch {
+        warning = 'ARC не смог обновить резервную копию настроек.';
+      }
+    }
   }
   return cached;
 }
@@ -796,13 +956,36 @@ export function shouldStartHiddenInTray(prefs: AppPreferencesV1, needsOnboarding
   );
 }
 
+let preferenceWrites = Promise.resolve();
+
 export async function writeAppPreferences(patch: Partial<AppPreferencesV1>): Promise<AppPreferencesV1> {
-  const current = await readAppPreferences();
-  const next = applyPatch(current, patch);
-  cached = next;
-  const filePath = prefsPath();
-  await mkdir(path.dirname(filePath), { recursive: true });
-  await writeFile(filePath, JSON.stringify(next, null, 2), 'utf8');
+  const pending = preferenceWrites.then(async () => {
+    const current = await readAppPreferences();
+    if (readOnly) throw new Error('Preferences unavailable. Original file preserved.');
+    const next = applyPatch(current, patch);
+    let sealed = encryptedTokens;
+    if (next.localApiSecret !== current.localApiSecret || next.mcpApiSecret !== current.mcpApiSecret) {
+      if (locked) throw new Error('Secure storage locked');
+      sealed = await seal(next);
+    } else if (!sealed && !locked && await storageReady()) {
+      sealed = await seal(next);
+    }
+    const data = serialize(next, sealed);
+    await mkdir(path.dirname(prefsPath()), { recursive: true });
+    await replaceFile(prefsPath(), data);
+    encryptedTokens = sealed;
+    cached = next;
+    if (sealed && !locked) {
+      try {
+        await replaceFile(backupPath(), data);
+      } catch {
+        console.warn('[ARC] Could not refresh preference backup');
+      }
+    }
+    return next;
+  });
+  preferenceWrites = pending.then(() => undefined, () => undefined);
+  const next = await pending;
   if (
     ('launchAtLogin' in patch && typeof patch.launchAtLogin === 'boolean') ||
     ('launchAtLoginHidden' in patch && typeof patch.launchAtLoginHidden === 'boolean')
@@ -856,12 +1039,13 @@ export function registerAppPreferencesIpc(): void {
   if (ipcRegistered) return;
   ipcRegistered = true;
 
-  ipcMain.handle('arc:app-preferences-get', async () => readAppPreferences());
+  arcIpc.handle('arc:app-preferences-get', async () => publicPreferences(await readAppPreferences()));
 
-  ipcMain.handle('arc:app-preferences-set', async (_e, patch: unknown) => {
+  arcIpc.handle('arc:app-preferences-set', async (_e, patch: unknown) => {
     if (!patch || typeof patch !== 'object') {
-      return readAppPreferences();
+      return publicPreferences(await readAppPreferences());
     }
-    return writeAppPreferences(patch as Partial<AppPreferencesV1>);
+    const { localApiSecret, mcpApiSecret, ...settings } = patch as Partial<AppPreferencesV1>;
+    return publicPreferences(await writeAppPreferences(settings));
   });
 }

@@ -176,7 +176,7 @@ export default function SettingsGeneralPanel() {
                 <SettingsRadioRow
                   key={option.value}
                   label={option.label}
-                  checked={(prefs.galleryCollectionsSortMode ?? 'chrono') === option.value}
+                  checked={(prefs?.galleryCollectionsSortMode ?? 'chrono') === option.value}
                   disabled={disabled}
                   onCheckedChange={() => void update({ galleryCollectionsSortMode: option.value })}
                 />

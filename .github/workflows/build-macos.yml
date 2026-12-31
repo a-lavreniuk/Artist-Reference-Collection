@@ -2,20 +2,24 @@ name: Build macOS
 
 on:
   workflow_dispatch:
+    inputs:
+      signed:
+        description: Sign with Developer ID and notarize both architectures
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
-env:
-  CSC_IDENTITY_AUTO_DISCOVERY: false
-
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -29,11 +33,46 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Check tracked files for secrets
+        run: npm run check:secrets
+
+      - name: Check renderer types
+        run: npm run typecheck:renderer
+
+      - name: Run tests
+        run: npm test
+
       - name: Stamp release notes build date
         run: node scripts/stamp-release-notes.mjs
 
-      - name: Build macOS installers
+      - name: Build unsigned macOS installers for testing
+        if: ${{ !inputs.signed }}
         run: npm run dist:mac
+
+      - name: Build signed macOS installers
+        if: inputs.signed
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -eu
+          : "${CSC_LINK:?Missing Developer ID certificate}" "${CSC_KEY_PASSWORD:?Missing certificate password}"
+          : "${APPLE_ID:?Missing Apple ID}" "${APPLE_APP_SPECIFIC_PASSWORD:?Missing app password}" "${APPLE_TEAM_ID:?Missing Apple team}"
+          npm run dist:mac:signed
+          apps=(dist-electron/mac*/ARC.app)
+          test "${#apps[@]}" -eq 2
+          for bundle in "${apps[@]}"; do
+            codesign --verify --deep --strict "$bundle"
+            codesign -dv --verbose=4 "$bundle" 2>&1 | grep -q 'flags=.*runtime'
+            xcrun stapler validate "$bundle"
+            spctl --assess --type execute "$bundle"
+          done
+
+      - name: Verify packaged modules and Electron fuses
+        run: node scripts/verify-package.cjs dist-electron/mac*/ARC.app
 
       - name: List build output
         run: ls -la dist-electron/

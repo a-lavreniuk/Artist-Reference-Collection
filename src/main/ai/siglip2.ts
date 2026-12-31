@@ -1,4 +1,4 @@
-import type { PretrainedOptions } from '@xenova/transformers';
+import type { PretrainedModelOptions } from '@huggingface/transformers';
 
 function pooledVector(output: { data: unknown }): number[] {
   const values = output.data;
@@ -10,19 +10,11 @@ function pooledVector(output: { data: unknown }): number[] {
   return Array.from(values, value => value / norm);
 }
 
-export async function createSiglipEncoders(hfId: string, options: PretrainedOptions) {
+export async function createSiglipEncoders(hfId: string, options: PretrainedModelOptions) {
   const { GemmaTokenizer, SiglipTextModel, SiglipVisionModel, AutoProcessor, RawImage } =
-    await import('@xenova/transformers');
+    await import('@huggingface/transformers');
 
-  // This export stores BPE pairs as arrays. Transformers.js 2 expects space-separated strings.
-  class SiglipTokenizer extends GemmaTokenizer {
-    constructor(json: { model: { merges: (string | string[])[] } }, config: object) {
-      json.model.merges = json.model.merges.map(pair => Array.isArray(pair) ? pair.join(' ') : pair);
-      super(json, config);
-    }
-  }
-
-  const tokenizer = await SiglipTokenizer.from_pretrained(hfId, { ...options });
+  const tokenizer = await GemmaTokenizer.from_pretrained(hfId, { ...options });
   const processor = await AutoProcessor.from_pretrained(hfId, { ...options });
   const vision = await SiglipVisionModel.from_pretrained(hfId, { ...options });
   const text = await SiglipTextModel.from_pretrained(hfId, { ...options });

@@ -53,7 +53,7 @@ export async function readSystem(libraryRoot: string): Promise<ArcSystemV1> {
 }
 
 export async function writeSystem(libraryRoot: string, data: ArcSystemV1): Promise<void> {
-  await atomicWriteJsonFile(systemPath(libraryRoot), data);
+  await atomicWriteJsonFile(libraryRoot, systemPath(libraryRoot), data);
 }
 
 export async function readMoodboard(libraryRoot: string): Promise<ArcMoodboardV1> {
@@ -73,5 +73,5 @@ export async function readMoodboard(libraryRoot: string): Promise<ArcMoodboardV1
 }
 
 export async function writeMoodboard(libraryRoot: string, data: ArcMoodboardV1): Promise<void> {
-  await atomicWriteJsonFile(moodboardPath(libraryRoot), data);
+  await atomicWriteJsonFile(libraryRoot, moodboardPath(libraryRoot), data);
 }

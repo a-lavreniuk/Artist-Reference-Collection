@@ -1,3 +1,5 @@
+import { mkdirSync, mkdtempSync } from 'fs';
+import { tmpdir } from 'os';
 import { app } from 'electron';
 import path from 'path';
 
@@ -9,6 +11,16 @@ export function configureAppProfile(): void {
   app.setName('ARC');
   if (process.platform === 'win32') {
     app.setAppUserModelId('com.arc.artist-reference-collection');
+  }
+  // Isolated smoke runs must not touch the installed profile or the user's library.
+  if (app.commandLine.hasSwitch('arc-temporary-profile')) {
+    const root = mkdtempSync(path.join(tmpdir(), 'arc-profile-'));
+    for (const key of ['userData', 'sessionData', 'documents', 'logs'] as const) {
+      const dir = path.join(root, key);
+      mkdirSync(dir);
+      app.setPath(key, dir);
+    }
+    return;
   }
   if (!devProfile) {
     app.setPath('userData', path.join(app.getPath('appData'), 'ARC'));

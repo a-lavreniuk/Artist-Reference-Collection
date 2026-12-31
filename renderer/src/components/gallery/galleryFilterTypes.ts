@@ -26,6 +26,12 @@ import {
   migrateGalleryAdvancedFiltersShape
 } from '@arc-main-shared/galleryFilterCore';
 
+import type {
+  AspectRatioFilterValue, DurationFilterValue, DurationPreset, GalleryAdvancedFilters,
+  GalleryFilterId, GalleryFilterLayoutItem, GalleryFilterLayoutState, GalleryFilterPresetPayload,
+  GalleryOrderableSortField, GallerySortDirection, GallerySortState, RatingFilterValue, ResolutionFilterValue
+} from '@arc-main-shared/galleryFilterCore';
+
 export type {
   GalleryFilterId,
   GalleryOrderableSortField,
@@ -115,7 +121,7 @@ export type GalleryFilterStats = {
   customSelect: Record<string, Record<string, number>>;
 };
 
-const LEGACY_DURATION_PRESETS: Record<string, DurationPreset> = {
+const LEGACY_DURATION_PRESETS: Record<string, Exclude<DurationPreset, 'custom'>> = {
   up5: 'bucket1',
   '5to15': 'bucket2',
   '15to30': 'bucket3',
@@ -129,7 +135,7 @@ function migrateDurationFilterValue(d: DurationFilterValue): DurationFilterValue
     if (legacy) return { preset: legacy };
     return d;
   }
-  const legacy = d as DurationFilterValue & { minMinutes?: number; maxMinutes?: number };
+  const legacy = d as typeof d & { minMinutes?: number; maxMinutes?: number };
   if (typeof legacy.minSeconds === 'number' && typeof legacy.maxSeconds === 'number') {
     return { preset: 'custom', minSeconds: legacy.minSeconds, maxSeconds: legacy.maxSeconds };
   }

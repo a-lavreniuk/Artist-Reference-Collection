@@ -1,3 +1,4 @@
+import { prepareLibraryWriter } from './libraryDbPolicy';
 /**
  * One-shot: move categories/tags from each child arc-index.db into shared arc-catalog.db.
  */
@@ -64,7 +65,8 @@ export async function migrateChildCatalogsToShared(): Promise<void> {
   const cfg = readLibraryRootConfigSync();
   if (!cfg.parentPath || !cfg.libraries?.length) return;
 
-  openTagCatalogDb(cfg.parentPath);
+  const catalog = openTagCatalogDb(cfg.parentPath);
+  if (!catalog) return;
   if (isCatalogMigrationDone()) return;
 
   const libs = [...cfg.libraries].sort((a, b) => a.name.localeCompare(b.name, 'ru'));
@@ -74,18 +76,18 @@ export async function migrateChildCatalogsToShared(): Promise<void> {
   /** `${catId}::${lower(tagName)}` → catalog tag id */
   const tagByCatAndName = new Map<string, string>();
 
+  // A previous run may have committed the shared entries before a child failed.
+  for (const cat of readChildCategories(catalog)) categoryByName.set(cat.name.trim().toLowerCase(), cat.id);
+  for (const tag of readChildTags(catalog)) tagByCatAndName.set(tag.categoryId + '::' + tag.name.trim().toLowerCase(), tag.id);
+
   for (const lib of libs) {
     const dbPath = childIndexPath(lib.path);
     if (!dbPath) continue;
-    let db: Database.Database;
+    const db = new Database(dbPath, { fileMustExist: true });
     try {
-      db = new Database(dbPath);
-      db.pragma('journal_mode = WAL');
-    } catch {
-      continue;
-    }
-
-    try {
+      prepareLibraryWriter(db);
+      // Legacy tag references are remapped to the shared catalog.
+      db.pragma('foreign_keys = OFF');
       const hasCats = db
         .prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='categories'`)
         .get();
@@ -100,6 +102,7 @@ export async function migrateChildCatalogsToShared(): Promise<void> {
         const key = cat.name.trim().toLowerCase();
         let catalogCatId = categoryByName.get(key);
         if (!catalogCatId) {
+          if (catalog.prepare('SELECT 1 FROM categories WHERE id = ?').get(cat.id)) throw new Error('Conflicting category ID');
           catalogCatId = cat.id;
           upsertCatalogCategory({
             ...cat,
@@ -114,10 +117,11 @@ export async function migrateChildCatalogsToShared(): Promise<void> {
       const tags = readChildTags(db);
       for (const tag of tags) {
         const catalogCatId = localCatIdToCatalog.get(tag.categoryId);
-        if (!catalogCatId) continue;
+        if (!catalogCatId) throw new Error('Missing tag category');
         const tkey = `${catalogCatId}::${tag.name.trim().toLowerCase()}`;
         let catalogTagId = tagByCatAndName.get(tkey);
         if (!catalogTagId) {
+          if (catalog.prepare('SELECT 1 FROM tags WHERE id = ?').get(tag.id)) throw new Error('Conflicting tag ID');
           catalogTagId = tag.id;
           upsertCatalogTag({
             ...tag,
@@ -131,23 +135,30 @@ export async function migrateChildCatalogsToShared(): Promise<void> {
         }
       }
 
-      if (localTagRemap.size > 0) {
-        const sel = db.prepare('SELECT card_id, tag_id FROM card_tags').all() as Array<{
-          card_id: string;
-          tag_id: string;
-        }>;
-        const del = db.prepare('DELETE FROM card_tags WHERE card_id = ? AND tag_id = ?');
-        const ins = db.prepare('INSERT OR IGNORE INTO card_tags (card_id, tag_id) VALUES (?, ?)');
-        for (const row of sel) {
-          const next = localTagRemap.get(row.tag_id);
-          if (!next || next === row.tag_id) continue;
-          del.run(row.card_id, row.tag_id);
-          ins.run(row.card_id, next);
+      db.transaction(() => {
+        if (localTagRemap.size > 0) {
+          const hasAutomatic = !!db.prepare("SELECT 1 FROM pragma_table_info('card_tags') WHERE name='automatic'").get();
+          const sel = db.prepare('SELECT * FROM card_tags').all() as Array<{
+            automatic?: number;
+            card_id: string;
+            tag_id: string;
+          }>;
+          const del = db.prepare('DELETE FROM card_tags WHERE card_id = ? AND tag_id = ?');
+          const ins = db.prepare(hasAutomatic
+            ? 'INSERT OR IGNORE INTO card_tags (card_id, tag_id, automatic) VALUES (?, ?, ?)'
+            : 'INSERT OR IGNORE INTO card_tags (card_id, tag_id) VALUES (?, ?)');
+          for (const row of sel) {
+            const next = localTagRemap.get(row.tag_id);
+            if (!next || next === row.tag_id) continue;
+            del.run(row.card_id, row.tag_id);
+            if (hasAutomatic) ins.run(row.card_id, next, row.automatic ?? 0);
+            else ins.run(row.card_id, next);
+          }
         }
-      }
 
-      db.exec('DELETE FROM tags');
-      db.exec('DELETE FROM categories');
+        db.exec('DELETE FROM tags');
+        db.exec('DELETE FROM categories');
+      })();
     } finally {
       db.close();
     }

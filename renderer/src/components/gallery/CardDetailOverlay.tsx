@@ -372,7 +372,7 @@ export default function CardDetailOverlay({
   );
   const [closing, setClosing] = useState(false);
   const requestClose = useCallback(() => setClosing(true), []);
-  const { panelRef, backdropRef, render } = useOverlayMotionPair(!closing, {
+  const { panelRef, backdropRef, render } = useOverlayMotionPair<HTMLDivElement>(!closing, {
     preset: 'fade-slide-up',
     backdropPreset: 'fade-scale',
     onExitComplete: onClose
@@ -836,14 +836,16 @@ export default function CardDetailOverlay({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.defaultPrevented || e.repeat || e.isComposing) return;
+      if (e.altKey || e.ctrlKey || e.shiftKey || e.metaKey) return;
       if (isContextMenuOpen()) return;
-      if (document.querySelector('.arc-modal-host:not([data-closing="true"])')) return;
+      if (document.querySelector('[data-arc-dismiss-layer]')) return;
       if (pendingTagSearchIdsRef.current.length > 0) {
         setPendingTagSearchIds([]);
         return;
       }
       if (actionAlert) setActionAlert(null);
+      else if (copyAlertMessage) setCopyAlertMessage(null);
       else if (copySettingsMenuOpen) setCopySettingsMenuOpen(false);
       else if (pendingTypeChange) setPendingTypeChange(null);
       else if (pendingDeleteFieldId) setPendingDeleteFieldId(null);
@@ -867,6 +869,7 @@ export default function CardDetailOverlay({
     removeMoodboardConfirm,
     infoOpen,
     actionAlert,
+    copyAlertMessage,
     tagsModalOpen,
     collectionsModalOpen,
     copySettingsMenuOpen,
@@ -1217,7 +1220,7 @@ export default function CardDetailOverlay({
 
   useEffect(() => {
     if (!annotationComposer) return;
-    const onPointerDown = (event: PointerEvent) => {
+    const onPointerDown = (event: globalThis.PointerEvent) => {
       const path = event.composedPath();
       const inside = path.some(
         (node) =>
@@ -1238,7 +1241,7 @@ export default function CardDetailOverlay({
       setCommentCursor(null);
       return;
     }
-    const onMove = (event: PointerEvent) => {
+    const onMove = (event: globalThis.PointerEvent) => {
       const el = document.elementFromPoint(event.clientX, event.clientY);
       if (
         !el?.closest('.arc-card-detail-annot-layer') ||
@@ -1671,6 +1674,7 @@ export default function CardDetailOverlay({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (isEditableTarget(e.target) || isContextMenuOpen()) return;
+      if (e.key === 'Enter' && document.querySelector('[data-arc-dismiss-layer]')) return;
 
       if (!detailLayerOpen && !e.repeat && matchesShortcut(e, 'detail.delete')) {
         e.preventDefault();
@@ -1906,7 +1910,7 @@ export default function CardDetailOverlay({
   const openCollectionPage = useCallback(
     (item: { id: string; parentId?: string | null }) => {
       onClose();
-      navigate(collectionHref(item));
+      navigate(collectionHref({ id: item.id, parentId: item.parentId ?? undefined }));
     },
     [navigate, onClose]
   );
@@ -2966,6 +2970,7 @@ export default function CardDetailOverlay({
 
       {actionAlert ? (
         <ToastAlert
+          listenEscape={false}
           message={actionAlert.message}
           variant={actionAlert.variant}
           hostClassName="arc-card-detail-alert-host"
@@ -3152,6 +3157,7 @@ export default function CardDetailOverlay({
 
       {copyAlertMessage ? (
         <ToastAlert
+          listenEscape={false}
           message={copyAlertMessage}
           variant="success"
           hostClassName="arc-card-detail-alert-host"

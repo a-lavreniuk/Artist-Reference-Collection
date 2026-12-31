@@ -1,4 +1,5 @@
-import { BrowserWindow, ipcMain } from 'electron';
+import { arcIpc } from './arcIpc';
+import { BrowserWindow } from 'electron';
 
 import { forceWebContentsLayoutSync, getMainWindow, maximizeMainWindow } from './windowChrome';
 import { WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH } from './windowSize';
@@ -50,7 +51,7 @@ export function registerOnboardingWindowModeIpc(): void {
   if (ipcRegistered) return;
   ipcRegistered = true;
 
-  ipcMain.handle('arc:set-main-window-onboarding-mode', (_event, enabled: unknown) => {
+  arcIpc.handle('arc:set-main-window-onboarding-mode', (_event, enabled: unknown) => {
     const win = getMainWindow();
     if (!win || typeof enabled !== 'boolean') return { ok: false };
     if (enabled) applyMainWindowOnboardingMode(win);

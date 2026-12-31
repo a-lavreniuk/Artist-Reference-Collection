@@ -110,7 +110,7 @@ declare global {
       writeMetadata: (data: ArcMetadataV1) => Promise<void>;
       pickImageFiles: () => Promise<string[]>;
       pickMediaFiles: () => Promise<string[]>;
-      getPathsForDroppedFiles: (files: FileList) => string[];
+      getPathsForDroppedFiles: (files: FileList | File[]) => string[];
       getPathsForDroppedDataTransfer: (dt: DataTransfer) => string[];
       onFileDrop: (cb: (paths: string[]) => void) => () => void;
       classifyDroppedPaths?: (
@@ -429,7 +429,7 @@ declare global {
       windowCloseToTray: () => Promise<{ ok: boolean }>;
       getAppPreferences: () => Promise<import('./services/appPreferences').AppPreferencesV1>;
       setAppPreferences: (patch: Partial<import('./services/appPreferences').AppPreferencesV1>) => Promise<import('./services/appPreferences').AppPreferencesV1>;
-      getMcpSetupPackage?: () => Promise<{ ok: true; text: string }>;
+      credentialAction: (target: 'extension' | 'mcp', action: 'copy' | 'rotate') => Promise<boolean>;
       onScreenshotSaved: (cb: (detail: { cardId: string }) => void) => () => void;
       onExtensionImportSaved?: (cb: (detail: { cardIds: string[]; collectionId?: string; quiet?: boolean }) => void) => () => void;
       onMcpTagCatalogChanged?: (cb: () => void) => () => void;
@@ -622,6 +622,8 @@ declare global {
             scopeCardIds?: string[];
           }) => Promise<Array<import('./services/arcSchema').CardRecord & { aiScore?: number }>>;
       colorSearchCards?: (params: {
+        offset?: number;
+        limit?: number;
         hex: string;
         accuracy?: number;
         libraryScope?: 'all' | 'untagged' | 'trash';
@@ -637,6 +639,8 @@ declare global {
         sourcePath: string
       ) => Promise<{ ok: true; stagedPath: string } | { ok: false; error: string }>;
       aiSimilarSearchCards?: (params: {
+        offset?: number;
+        limit?: number;
         cardId?: string | null;
         imagePath?: string | null;
         crop?: { x: number; y: number; w: number; h: number };

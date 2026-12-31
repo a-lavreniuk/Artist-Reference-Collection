@@ -18,6 +18,8 @@ export async function runMcpRead<T>(
       return mcpToolError('Библиотека не выбрана');
     }
     await ensureLibraryReady(root);
+    assertMcpReadAccess(deps);
+    if (deps.getLibraryRoot() !== root) throw new Error('Library changed');
     return mcpToolJson(await fn(root));
   } catch (err) {
     return mcpToolError(err instanceof Error ? err.message : String(err));
@@ -31,6 +33,7 @@ export async function runMcpWrite<T>(
   try {
     const root = assertMcpWriteAccess(deps);
     await ensureLibraryReady(root);
+    if (assertMcpWriteAccess(deps) !== root) throw new Error('Library changed');
     return mcpToolJson(await fn(root));
   } catch (err) {
     return mcpToolError(err instanceof Error ? err.message : String(err));
@@ -46,6 +49,7 @@ export async function runMcpWriteRoot(
   try {
     const root = assertMcpWriteAccess(deps);
     await ensureLibraryReady(root);
+    if (assertMcpWriteAccess(deps) !== root) throw new Error('Library changed');
     return { ok: true, root };
   } catch (err) {
     return { ok: false, result: mcpToolError(err instanceof Error ? err.message : String(err)) };

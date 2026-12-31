@@ -1,3 +1,4 @@
+import fs from 'fs/promises';
 import path from 'path';
 import { isVideoExt } from '../ffmpeg';
 
@@ -12,6 +13,20 @@ export function isInsideLibrary(libRoot: string, candidateAbs: string): boolean 
   const cand = path.resolve(candidateAbs);
   const rel = path.relative(root, cand);
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+/** Resolve both ends so a linked library root works, but child links cannot escape it. */
+export async function existingChild(root: string, candidate: string, remove = false): Promise<string | null> {
+  if (!isInsideLibrary(root, candidate)) return null;
+  try {
+    const [base, target] = await Promise.all([fs.realpath(root), fs.realpath(candidate)]);
+    if (!isInsideLibrary(base, target)) return null;
+    // Never turn a request to delete a link into deletion of its target.
+    if (remove && (await fs.lstat(candidate)).isSymbolicLink()) return null;
+    return target;
+  } catch {
+    return null;
+  }
 }
 
 export function isAllowedMediaExt(ext: string): boolean {

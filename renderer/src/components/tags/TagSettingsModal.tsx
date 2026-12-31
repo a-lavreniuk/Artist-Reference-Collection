@@ -337,12 +337,9 @@ export default function TagSettingsModal({
                           setError(null);
                         }
                       }}
+                      data-modal-submit=""
                       onKeyDown={(event) => {
-                        if (event.key === 'Enter') {
-                          event.preventDefault();
-                          void submit();
-                          return;
-                        }
+                        if (event.nativeEvent.isComposing || event.repeat) return;
                         if (event.key === 'Escape' && !name.trim()) {
                           event.preventDefault();
                           event.stopPropagation();
@@ -500,7 +497,7 @@ export default function TagSettingsModal({
               </button>
               <button
                 type="button"
-                className="btn btn-brand btn-ds btn-s"
+                data-modal-default="" className="btn btn-brand btn-ds btn-s"
                 disabled={primarySaveDisabled}
                 onClick={() => void submit()}
               >

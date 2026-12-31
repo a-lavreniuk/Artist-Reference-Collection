@@ -1,3 +1,4 @@
+import { sanitizeLogText } from '../privateLog';
 import { BrowserWindow } from 'electron';
 
 export type AiIndexLogLevel = 'log' | 'warn' | 'error';
@@ -24,6 +25,13 @@ function broadcastAiIndexLog(payload: AiIndexLogPayload): void {
 }
 
 function emitAiIndexLog(level: AiIndexLogLevel, message: string, detail?: Record<string, unknown>): void {
+  message = sanitizeLogText(message);
+  if (detail) {
+    detail = JSON.parse(JSON.stringify(detail, (key, value) => {
+      if (/token|secret|password|authorization|apiKey|prompt|^query$|^text$|^filename$/i.test(key) && typeof value === 'string') return '[redacted]';
+      return typeof value === 'string' ? sanitizeLogText(value) : value;
+    }));
+  }
   const suffix = detail && Object.keys(detail).length > 0 ? ` ${JSON.stringify(detail)}` : '';
   const line = `[ARC AI] ${message}${suffix}`;
   if (level === 'error') console.error(line);

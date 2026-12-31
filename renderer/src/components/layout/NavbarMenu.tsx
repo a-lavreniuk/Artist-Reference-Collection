@@ -68,8 +68,10 @@ export default function NavbarMenu() {
         selected: currentTheme === 'system',
         onSelect: () => setTheme('system')
       },
-      { type: 'separator', key: 'sep3' },
-      { type: 'item', key: 'uikit', label: 'UI-Kit', onSelect: () => navigateToSection('/ui-kit') }
+      ...(import.meta.env.DEV ? [
+        { type: 'separator' as const, key: 'sep3' },
+        { type: 'item' as const, key: 'uikit', label: 'UI-Kit', onSelect: () => navigateToSection('/ui-kit') }
+      ] : [])
     ],
     [navigateToSection, navigateToTrash, ready, currentTheme, trashCount]
   );

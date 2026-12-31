@@ -57,7 +57,7 @@ export default function MessageModal({
             </div>
           </div>
           <footer className="arc-modal__footer arc-modal__footer--actions-1">
-            <button type="button" className="btn btn-brand btn-ds btn-s" onClick={requestClose}>
+            <button type="button" data-modal-default="" className="btn btn-brand btn-ds btn-s" onClick={requestClose}>
               <span className="btn-ds__value">{closeLabel}</span>
             </button>
           </footer>

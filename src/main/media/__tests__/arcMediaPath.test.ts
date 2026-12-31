@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import path from 'path';
+import { realpath } from 'fs/promises';
+import { describe, expect, it, vi } from 'vitest';
 
-import { LIBRARY_CARD_MEDIA_REL, resolveMediaAbsFromParams } from '../arcMediaPath';
+import { existingChild, LIBRARY_CARD_MEDIA_REL, resolveMediaAbsFromParams } from '../arcMediaPath';
 
 describe('LIBRARY_CARD_MEDIA_REL', () => {
   it('matches original and Meta thumbs, plus legacy thumbs', () => {
@@ -64,5 +66,26 @@ describe('resolveMediaAbsFromParams', () => {
         rootsByLibraryId: roots
       })
     ).toBeNull();
+  });
+});
+
+describe('existingChild', () => {
+  it('resolves existing files and rejects missing files and the root', async () => {
+    const file = path.join(__dirname, 'arcMediaPath.test.ts');
+    expect(await existingChild(__dirname, file)).toBe(await realpath(file));
+    expect(await existingChild(__dirname, __dirname)).toBeNull();
+    expect(await existingChild(__dirname, file + '.missing')).toBeNull();
+  });
+
+  it('rejects a child whose physical path is outside the root', async () => {
+    const fs = await import('fs/promises');
+    const resolve = vi.spyOn(fs.default, 'realpath');
+    try {
+      resolve.mockResolvedValueOnce(__dirname).mockResolvedValueOnce(path.resolve(__dirname, '../other.jpg'));
+      expect(await existingChild(__dirname, path.join(__dirname, 'linked.jpg'))).toBeNull();
+      expect(resolve).toHaveBeenCalledTimes(2);
+    } finally {
+      resolve.mockRestore();
+    }
   });
 });

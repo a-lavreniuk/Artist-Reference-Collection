@@ -1,4 +1,5 @@
-import { BrowserWindow, ipcMain } from 'electron';
+import { arcIpc } from './arcIpc';
+import { BrowserWindow } from 'electron';
 import path from 'path';
 
 import { consumeDestructiveConfirm } from './destructiveConfirm';
@@ -282,7 +283,7 @@ export function registerDuplicateIpc(
   if (ipcRegistered) return;
   ipcRegistered = true;
 
-  ipcMain.handle('arc:check-import-duplicates', async (_e, absolutePaths: unknown) => {
+  arcIpc.handle('arc:check-import-duplicates', async (_e, absolutePaths: unknown) => {
     assertNotMaintenance();
     if (!Array.isArray(absolutePaths) || !absolutePaths.every((x) => typeof x === 'string')) {
       return [];
@@ -305,7 +306,7 @@ export function registerDuplicateIpc(
     return out;
   });
 
-  ipcMain.handle('arc:check-exact-duplicate-file', async (_e, absolutePath: unknown) => {
+  arcIpc.handle('arc:check-exact-duplicate-file', async (_e, absolutePath: unknown) => {
     if (typeof absolutePath !== 'string') return false;
     const root = await readLibraryRoot();
     if (!root) return false;
@@ -315,14 +316,14 @@ export function registerDuplicateIpc(
     return isExactDuplicateIncomingFile(root, absolutePath);
   });
 
-  ipcMain.handle('arc:probe-incoming-file', async (_e, absolutePath: unknown) => {
+  arcIpc.handle('arc:probe-incoming-file', async (_e, absolutePath: unknown) => {
     if (typeof absolutePath !== 'string') return null;
     const { allowMediaStagingPaths: allow } = await import('./media/mediaStagingTokens');
     allow([absolutePath]);
     return probeIncomingFileMetadata(absolutePath);
   });
 
-  ipcMain.handle('arc:scan-duplicate-pairs', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:scan-duplicate-pairs', async (_e, payload: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root) return { pairs: [], thresholdPct: 85 };
@@ -343,21 +344,21 @@ export function registerDuplicateIpc(
     return { pairs: pairs.slice(0, MAX_DUPLICATE_PAIRS_IPC), thresholdPct };
   });
 
-  ipcMain.handle('arc:duplicate-session-skip-pair', async (_e, first: unknown, second: unknown) => {
+  arcIpc.handle('arc:duplicate-session-skip-pair', async (_e, first: unknown, second: unknown) => {
     const sides = parseSkipSides(first, second);
     if (!sides) return;
     addSessionSkippedPair(sides.cardIdA, sides.cardIdB, sides.libraryIdA, sides.libraryIdB);
   });
 
-  ipcMain.handle('arc:duplicate-reset-scan-session', async () => {
+  arcIpc.handle('arc:duplicate-reset-scan-session', async () => {
     resetDuplicateScanSession();
   });
 
-  ipcMain.handle('arc:duplicate-get-cached-pairs', async () => {
+  arcIpc.handle('arc:duplicate-get-cached-pairs', async () => {
     return getCachedDuplicatePairs();
   });
 
-  ipcMain.handle('arc:replace-card-original', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:replace-card-original', async (_e, payload: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root) throw new Error('Библиотека не выбрана');
@@ -374,7 +375,7 @@ export function registerDuplicateIpc(
     void refreshLibrarySessionSnapshotFromDisk();
   });
 
-  ipcMain.handle('arc:merge-duplicate-cards', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:merge-duplicate-cards', async (_e, payload: unknown) => {
     assertNotMaintenance();
     const activeRoot = await readLibraryRoot();
     if (!payload || typeof payload !== 'object') throw new Error('Неверные параметры');
@@ -394,7 +395,7 @@ export function registerDuplicateIpc(
     void refreshLibrarySessionSnapshotFromDisk();
   });
 
-  ipcMain.handle('arc:duplicate-soft-delete-card', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:duplicate-soft-delete-card', async (_e, payload: unknown) => {
     assertNotMaintenance();
     if (!payload || typeof payload !== 'object') throw new Error('Неверные параметры');
     const p = payload as { cardId?: unknown; libraryId?: unknown; confirmToken?: unknown };
@@ -415,7 +416,7 @@ export function registerDuplicateIpc(
     return { ok: true as const };
   });
 
-  ipcMain.handle('arc:duplicate-add-skipped-pair', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:duplicate-add-skipped-pair', async (_e, payload: unknown) => {
     assertNotMaintenance();
     const sides = parseSkipSides(payload);
     if (!sides) return;
@@ -434,7 +435,7 @@ export function registerDuplicateIpc(
     addCrossSkippedPair(container, libA.id, sides.cardIdA, libB.id, sides.cardIdB);
   });
 
-  ipcMain.handle('arc:duplicate-scan-run', async (event, payload: unknown) => {
+  arcIpc.handle('arc:duplicate-scan-run', async (event, payload: unknown) => {
     if (duplicateScanRunInFlight) {
       return duplicateScanEmptyResult({ busy: true });
     }
@@ -525,12 +526,12 @@ export function registerDuplicateIpc(
     }
   });
 
-  ipcMain.handle('arc:duplicate-scan-cancel', async () => {
+  arcIpc.handle('arc:duplicate-scan-cancel', async () => {
     requestScanCancel();
     return { ok: true as const };
   });
 
-  ipcMain.handle('arc:duplicate-scan-start', async () => {
+  arcIpc.handle('arc:duplicate-scan-start', async () => {
     void triggerDuplicateScanAfterImport();
     return { ok: true as const };
   });

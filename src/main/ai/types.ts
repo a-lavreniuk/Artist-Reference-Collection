@@ -1,3 +1,4 @@
+import { MODEL_PINS } from './modelPins';
 /** Shared AI semantic search types (main process + worker). */
 
 /** Catalog roles: three search models + caption (JoyCaption for descriptions / auto-tags). */
@@ -83,7 +84,7 @@ export const MODEL_CATALOG: Record<ModelRole, ModelCatalogEntry> = {
     tier: 'light',
     stack: 'transformers',
     hfId: 'onnx-community/siglip2-base-patch16-224-ONNX',
-    hfRevision: 'dedd1e35000301332db9d8d769b3c0f9d5af72ad',
+    hfRevision: MODEL_PINS['search-siglip2'].revision,
     catalogRevision: 1,
     label: 'Лёгкая',
     description:
@@ -98,6 +99,7 @@ export const MODEL_CATALOG: Record<ModelRole, ModelCatalogEntry> = {
     role: 'search-embed-2b',
     stack: 'llama-embed',
     hfId: 'DevQuasar/Qwen.Qwen3-VL-Embedding-2B-GGUF',
+    hfRevision: MODEL_PINS['search-embed-2b'].revision,
     catalogRevision: 1,
     label: 'Средняя',
     description:
@@ -116,6 +118,7 @@ export const MODEL_CATALOG: Record<ModelRole, ModelCatalogEntry> = {
     role: 'search-embed-8b',
     stack: 'llama-embed',
     hfId: 'mradermacher/Qwen3-VL-Embedding-8B-GGUF',
+    hfRevision: MODEL_PINS['search-embed-8b'].revision,
     catalogRevision: 1,
     label: 'Тяжёлая',
     description:
@@ -135,7 +138,7 @@ export const MODEL_CATALOG: Record<ModelRole, ModelCatalogEntry> = {
     tier: 'heavy',
     stack: 'llama-caption',
     hfId: 'unsloth/Qwen3-VL-4B-Instruct-GGUF',
-    hfRevision: 'cc8afd4bea64f2f91703708e20bd3e2847a6440e',
+    hfRevision: MODEL_PINS.caption.revision,
     catalogRevision: 2,
     label: 'Qwen3-VL-4B-Instruct',
     description:

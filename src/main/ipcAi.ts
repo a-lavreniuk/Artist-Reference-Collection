@@ -1,4 +1,5 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { arcIpc } from './arcIpc';
+import { app, BrowserWindow } from 'electron';
 
 import { readAppPreferences, writeAppPreferences } from './appPreferences';
 import {
@@ -540,11 +541,11 @@ export async function buildAiStatus(): Promise<AiStatus> {
 export function registerAiIpc(): void {
   if (ipcRegistered) return;
   ipcRegistered = true;
-  ipcMain.handle('arc:ai-get-status', async () => buildAiStatus());
-  ipcMain.handle('arc:ai-get-index-status', async () => getIndexStatus());
-  ipcMain.handle('arc:ai-detect-hardware', async () => detectHardware({ force: true }));
+  arcIpc.handle('arc:ai-get-status', async () => buildAiStatus());
+  arcIpc.handle('arc:ai-get-index-status', async () => getIndexStatus());
+  arcIpc.handle('arc:ai-detect-hardware', async () => detectHardware({ force: true }));
 
-  ipcMain.handle('arc:ai-download-llama-runtime', async (_e, payloadRaw: unknown) => {
+  arcIpc.handle('arc:ai-download-llama-runtime', async (_e, payloadRaw: unknown) => {
     const payload = payloadRaw as { variant?: string; role?: string; tier?: string };
     const variant: LlamaRuntimeVariant = payload.variant === 'cuda' ? 'cuda' : 'cpu';
     const role = resolveRoleFromPayload(payload.role ?? payload.tier ?? 'caption');
@@ -705,9 +706,9 @@ export function registerAiIpc(): void {
       resetDownloadTracking();
     }
   };
-  ipcMain.handle('arc:ai-download-model', downloadModelHandler);
+  arcIpc.handle('arc:ai-download-model', downloadModelHandler);
 
-  ipcMain.handle('arc:ai-delete-model', async (_e, payloadRaw: unknown) => {
+  arcIpc.handle('arc:ai-delete-model', async (_e, payloadRaw: unknown) => {
     const role = resolveRoleFromPayload(payloadRaw);
     const userData = app.getPath('userData');
 
@@ -772,7 +773,7 @@ export function registerAiIpc(): void {
     }
   });
 
-  ipcMain.handle('arc:ai-set-active-model', async (_e, payloadRaw: unknown) => {
+  arcIpc.handle('arc:ai-set-active-model', async (_e, payloadRaw: unknown) => {
     const role = resolveRoleFromPayload(payloadRaw);
     if (role === 'caption') {
       scheduleIdleIndexing();
@@ -794,7 +795,7 @@ export function registerAiIpc(): void {
     return buildAiStatus();
   });
 
-  ipcMain.handle('arc:ai-cancel-download', async () => {
+  arcIpc.handle('arc:ai-cancel-download', async () => {
     bundleCancelled = true;
     cancelModelDownloadInWorker();
     cancelGgufDownload();
@@ -802,19 +803,19 @@ export function registerAiIpc(): void {
     return { ok: true as const };
   });
 
-  ipcMain.handle('arc:ai-pause-download', async () => {
+  arcIpc.handle('arc:ai-pause-download', async () => {
     pauseModelDownloadInWorker();
     pauseGgufDownload();
     return { ok: true as const };
   });
 
-  ipcMain.handle('arc:ai-resume-download', async () => {
+  arcIpc.handle('arc:ai-resume-download', async () => {
     resumeModelDownloadInWorker();
     resumeGgufDownload();
     return { ok: true as const };
   });
 
-  ipcMain.handle('arc:ai-update-model', async (_e, payloadRaw: unknown) => {
+  arcIpc.handle('arc:ai-update-model', async (_e, payloadRaw: unknown) => {
     const role = resolveRoleFromPayload(payloadRaw);
     const busy = downloadBusyError();
     if (busy) return busy;
@@ -846,7 +847,7 @@ export function registerAiIpc(): void {
     }
   });
 
-  ipcMain.handle('arc:ai-test-model', async (_e, payloadRaw: unknown) => {
+  arcIpc.handle('arc:ai-test-model', async (_e, payloadRaw: unknown) => {
     const role = resolveRoleFromPayload(payloadRaw);
     const prefs = await readAppPreferences();
     const userData = app.getPath('userData');
@@ -886,7 +887,7 @@ export function registerAiIpc(): void {
     }
   });
 
-  ipcMain.handle('arc:ai-search', async (_e, queryRaw: unknown) => {
+  arcIpc.handle('arc:ai-search', async (_e, queryRaw: unknown) => {
     const query = typeof queryRaw === 'string' ? queryRaw.trim() : '';
     if (!query) return [] as AiSearchResult[];
     try {
@@ -898,7 +899,7 @@ export function registerAiIpc(): void {
     }
   });
 
-  ipcMain.handle('arc:ai-search-cards', async (_e, payloadRaw: unknown) => {
+  arcIpc.handle('arc:ai-search-cards', async (_e, payloadRaw: unknown) => {
     let query = '';
     let scopeCardIds: string[] | undefined;
     let offset = 0;
@@ -944,7 +945,7 @@ export function registerAiIpc(): void {
     });
   });
 
-  ipcMain.handle('arc:ai-reindex', async () => {
+  arcIpc.handle('arc:ai-reindex', async () => {
     if (isIndexingInFlight()) {
       return { ok: true as const };
     }
@@ -955,17 +956,17 @@ export function registerAiIpc(): void {
     return { ok: true as const };
   });
 
-  ipcMain.handle('arc:ai-pause-index', async () => {
+  arcIpc.handle('arc:ai-pause-index', async () => {
     pauseIndexing();
     return { ok: true as const };
   });
 
-  ipcMain.handle('arc:ai-resume-index', async () => {
+  arcIpc.handle('arc:ai-resume-index', async () => {
     resumeIndexing();
     return { ok: true as const };
   });
 
-  ipcMain.handle('arc:ai-suggest-tags', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:ai-suggest-tags', async (_e, payload: unknown) => {
     const cardId =
       typeof payload === 'string'
         ? payload.trim()
@@ -977,13 +978,13 @@ export function registerAiIpc(): void {
     return suggestTagsForCard(cardId);
   });
 
-  ipcMain.handle('arc:rank-tags-semantic', async (_e, query: unknown) => {
+  arcIpc.handle('arc:rank-tags-semantic', async (_e, query: unknown) => {
     const q = typeof query === 'string' ? query : '';
     const { rankTagsSemantic } = await import('./ai/rankTagsSemantic');
     return rankTagsSemantic(q);
   });
 
-  ipcMain.handle('arc:ai-set-enabled', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:ai-set-enabled', async (_e, payload: unknown) => {
     const p = payload as {
       enabled?: boolean;
       searchEnabled?: boolean;
@@ -1065,7 +1066,7 @@ export function registerAiIpc(): void {
     return buildAiStatus();
   });
 
-  ipcMain.handle('arc:ai-similar-stage-file', async (_e, sourcePath: unknown) => {
+  arcIpc.handle('arc:ai-similar-stage-file', async (_e, sourcePath: unknown) => {
     const source = typeof sourcePath === 'string' ? sourcePath.trim() : '';
     if (!source) return { ok: false as const, error: 'Путь к файлу не указан.' };
     try {
@@ -1078,7 +1079,7 @@ export function registerAiIpc(): void {
     }
   });
 
-  ipcMain.handle('arc:ai-similar-search-cards', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:ai-similar-search-cards', async (_e, payload: unknown) => {
     const prefs = await readAppPreferences();
     if (!prefs.aiSearchEnabled && !prefs.aiSemanticSearchEnabled) {
       throw new Error('AI Semantic Search выключен в настройках');

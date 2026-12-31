@@ -98,6 +98,7 @@ export default function FilterPresetModal(props: Props) {
                     setName(e.target.value);
                     setEmptySubmitted(false);
                   }}
+                  data-modal-submit=""
                   placeholder={placeholder}
                   aria-invalid={fieldDanger || undefined}
                   autoFocus
@@ -121,7 +122,7 @@ export default function FilterPresetModal(props: Props) {
                 </button>
                 <button
                   type="button"
-                  className="btn btn-brand btn-ds btn-s"
+                  data-modal-default="" className="btn btn-brand btn-ds btn-s"
                   onClick={() => void handleSubmit()}
                   disabled={busy}
                 >
@@ -136,7 +137,7 @@ export default function FilterPresetModal(props: Props) {
               </button>
               <button
                 type="button"
-                className="btn btn-brand btn-ds btn-s"
+                data-modal-default="" className="btn btn-brand btn-ds btn-s"
                 onClick={() => void handleSubmit()}
                 disabled={busy}
               >

@@ -1,5 +1,7 @@
 import crypto from 'crypto';
-import { unlink, writeFile } from 'fs/promises';
+import { withHlsRelay } from './hlsRelay';
+import { publicFetch } from './publicDownload';
+import { open, unlink } from 'fs/promises';
 import os from 'os';
 import path from 'path';
 
@@ -72,14 +74,11 @@ export function isRetryableDownloadError(err: unknown): boolean {
   );
 }
 
-async function fetchWithRetry(url: string, attempts = DOWNLOAD_RETRY_ATTEMPTS): Promise<Response> {
+async function fetchWithRetry(url: string, attempts = DOWNLOAD_RETRY_ATTEMPTS) {
   let lastErr: unknown;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     try {
-      return await fetch(url, {
-        redirect: 'follow',
-        headers: buildDownloadHeaders(url)
-      });
+      return await publicFetch(url, buildDownloadHeaders, AbortSignal.timeout(12 * 60_000));
     } catch (err) {
       lastErr = err;
       if (!isRetryableDownloadError(err) || attempt === attempts - 1) throw err;
@@ -102,7 +101,7 @@ async function downloadHlsToTempFile(
     }
   };
   try {
-    await assembleHlsToMp4(url, tempPath, maxBytes);
+    await withHlsRelay(url, maxBytes, buildDownloadHeaders, local => assembleHlsToMp4(local, tempPath, maxBytes));
   } catch (e) {
     await cleanup();
     throw e;
@@ -145,6 +144,31 @@ function isAllowedExt(ext: string): boolean {
   return IMAGE_EXT.has(e) || isVideoExt(e);
 }
 
+export function matchesMediaHeader(ext: string, header: Buffer): boolean {
+  const starts = (hex: string) => header.subarray(0, hex.length / 2).equals(Buffer.from(hex, 'hex'));
+  const fourCC = (offset: number) => header.toString('latin1', offset, offset + 4);
+  switch (ext) {
+    case '.jpg': case '.jpeg': return starts('ffd8ff');
+    case '.png': return starts('89504e470d0a1a0a');
+    case '.gif': return fourCC(0) === 'GIF8';
+    case '.bmp': return starts('424d');
+    case '.webp': return fourCC(0) === 'RIFF' && fourCC(8) === 'WEBP';
+    case '.avi': return fourCC(0) === 'RIFF' && fourCC(8) === 'AVI ';
+    case '.webm': case '.mkv': return starts('1a45dfa3');
+    case '.mp4': case '.mov': case '.m4v': case '.3gp':
+      return ['ftyp', 'wide', 'free', 'moov', 'mdat', 'skip', 'styp'].includes(fourCC(4)) ||
+        (ext === '.m4v' && starts('000001'));
+    case '.ogv': return fourCC(0) === 'OggS';
+    case '.wmv': return starts('3026b2758e66cf11');
+    case '.ts': case '.mts': return header[0] === 0x47 || header[4] === 0x47;
+    case '.flv': return starts('464c56');
+    case '.mpeg': case '.mpg': case '.m2v': case '.vob': return starts('000001');
+    case '.rmvb': return fourCC(0) === '.RMF';
+    case '.swf': return ['FWS', 'CWS', 'ZWS'].includes(fourCC(0).slice(0, 3));
+    default: return false;
+  }
+}
+
 function exceedsLimit(total: number, maxBytes: number): boolean {
   return Number.isFinite(maxBytes) && total > maxBytes;
 }
@@ -163,45 +187,27 @@ export async function downloadUrlToTempFile(
 
   const res = await fetchWithRetry(url);
   if (!res.ok) {
+    await res.body?.cancel();
     throw new Error(`Download failed: HTTP ${res.status}`);
   }
 
+  const mime = res.headers.get('content-type');
+  if (isHlsUrl(res.url, mime)) {
+    await res.body?.cancel();
+    return downloadHlsToTempFile(res.url, limit);
+  }
   const contentLength = res.headers.get('content-length');
   if (contentLength && exceedsLimit(Number(contentLength), limit)) {
+    await res.body?.cancel();
     throw new Error('File too large');
   }
-
-  const chunks: Buffer[] = [];
-  let total = 0;
-  if (!res.body) {
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (exceedsLimit(buf.length, limit)) throw new Error('File too large');
-    chunks.push(buf);
-    total = buf.length;
-  } else {
-    const reader = res.body.getReader();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      total += value.byteLength;
-      if (exceedsLimit(total, limit)) throw new Error('File too large');
-      chunks.push(Buffer.from(value));
-    }
+  const ext = extFromContentType(mime) ?? extFromUrl(res.url) ?? extFromUrl(url);
+  if (!ext || !isAllowedExt(ext) || /^(text\/|application\/(json|xml|xhtml))/i.test(mime ?? '')) {
+    await res.body?.cancel();
+    throw new Error('Unsupported media type');
   }
-
-  const ext =
-    extFromUrl(url) ??
-    extFromContentType(res.headers.get('content-type')) ??
-    '.jpg';
-
-  if (!isAllowedExt(ext)) {
-    throw new Error(`Unsupported file type: ${ext}`);
-  }
-
-  const tempPath = path.join(os.tmpdir(), `arc-ext-import-${crypto.randomUUID()}${ext}`);
-  await writeFile(tempPath, Buffer.concat(chunks));
-
+  if (!res.body) throw new Error('Empty download');
+  const tempPath = path.join(os.tmpdir(), 'arc-ext-import-' + crypto.randomUUID() + ext);
   const cleanup = async () => {
     try {
       await unlink(tempPath);
@@ -210,6 +216,26 @@ export async function downloadUrlToTempFile(
     }
   };
 
+  const file = await open(tempPath, 'wx+', 0o600);
+  try {
+    let total = 0;
+    try {
+      for await (const chunk of res.body) {
+        total += chunk.byteLength;
+        if (exceedsLimit(total, limit)) throw new Error('File too large');
+        await file.writeFile(chunk);
+      }
+      if (!total) throw new Error('Empty download');
+      const header = Buffer.alloc(32);
+      await file.read(header, 0, header.length, 0);
+      if (!matchesMediaHeader(ext, header)) throw new Error('Media content does not match file type');
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
   return { tempPath, cleanup };
 }
 

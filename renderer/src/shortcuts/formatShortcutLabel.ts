@@ -53,7 +53,7 @@ export function formatShortcutLabel(
   accelerator: string | readonly string[],
   platform: ShortcutPlatform = detectShortcutPlatform()
 ): string {
-  const list = Array.isArray(accelerator) ? accelerator : [accelerator];
+  const list = typeof accelerator === 'string' ? [accelerator] : accelerator;
   return list
     .map((item) =>
       item

@@ -106,7 +106,7 @@ export function NavbarSearchProvider({
   const [fieldError, setFieldError] = useState(false);
   const [recentTick, setRecentTick] = useState(0);
   const [aiSearching, setAiSearching] = useState(false);
-  const [panelColorHex, setPanelColorHex] = useState(COLOR_SEARCH_PRESETS[1].hex);
+  const [panelColorHex, setPanelColorHex] = useState<string>(COLOR_SEARCH_PRESETS[1].hex);
   const [panelColorTolerance, setPanelColorTolerance] = useState(DEFAULT_COLOR_SEARCH_TOLERANCE);
   const [colorFormat, setColorFormatState] = useState<ColorFormat>(() => readColorSearchFormatPreference());
   const [searchIslandWidePinned, setSearchIslandWidePinned] = useState(false);
@@ -473,14 +473,14 @@ export function NavbarSearchProvider({
       return;
     }
     const query = q.trim();
-    if (query.length < 2 || !window.arc?.rankTagsSemantic) {
+    const rankTags = window.arc?.rankTagsSemantic;
+    if (query.length < 2 || !rankTags) {
       setSemanticTagHits([]);
       return;
     }
     let cancelled = false;
     const handle = window.setTimeout(() => {
-      void window.arc
-        .rankTagsSemantic!(query)
+      void rankTags(query)
         .then((hits) => {
           if (!cancelled) setSemanticTagHits(Array.isArray(hits) ? hits : []);
         })

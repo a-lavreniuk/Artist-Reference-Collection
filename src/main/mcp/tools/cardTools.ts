@@ -1,3 +1,4 @@
+import { confirmMcpAction } from '../confirmMcpAction';
 import { z } from 'zod';
 
 import type { GallerySortState } from '../../shared/galleryFilterCore';
@@ -235,6 +236,10 @@ export function registerCardTools(ctx: McpRegisterContext): void {
       },
       async ({ cardId }) =>
         runMcpWrite(deps, async (root) => {
+          const card = getCardByIdFromDb(root, cardId);
+          if (!card) throw new Error('Карточка не найдена');
+          await confirmMcpAction(deps, root, 'arc_permanent_delete_card',
+            'Разрешить MCP удалить карточку навсегда?', [root, card.id, card.originalRel].join('\n'));
           await deleteCardFromStorage(root, cardId);
           void refreshLibrarySessionSnapshotFromDisk();
           return { cardId, deleted: true };
@@ -249,6 +254,10 @@ export function registerCardTools(ctx: McpRegisterContext): void {
       async () =>
         runMcpWrite(deps, async (root) => {
           const listed = listLibrariesFromConfig();
+          await confirmMcpAction(deps, root, 'arc_empty_trash',
+            'Разрешить MCP очистить корзину всех библиотек?',
+            'Восстановить удалённые файлы будет невозможно.\n' +
+              (listed.length ? listed.map(lib => lib.path).join('\n') : root));
           const count =
             listed.length > 0
               ? await emptySharedTrash(listed.map((lib) => ({ id: lib.id, name: lib.name, path: lib.path })))

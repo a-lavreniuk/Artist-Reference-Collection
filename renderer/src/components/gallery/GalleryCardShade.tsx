@@ -24,7 +24,7 @@ export default function GalleryCardShade({ tintColor, active = false, className 
   const rootClass = ['arc-gallery-card-shade', active ? 'is-active' : '', className]
     .filter(Boolean)
     .join(' ');
-  const tintStyle: CSSProperties = {
+  const tintStyle: CSSProperties & { '--arc-gallery-card-shade-color'?: string } = {
     ...(tintColor ? { '--arc-gallery-card-shade-color': tintColor } : {})
   };
 

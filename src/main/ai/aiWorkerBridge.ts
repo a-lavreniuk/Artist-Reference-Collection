@@ -11,10 +11,10 @@ type PendingRequest = {
 };
 
 let worker: UtilityProcess | null = null;
-let workerReady = false;
 let requestSeq = 0;
 const pending = new Map<number, PendingRequest>();
 let restartAttempts = 0;
+const MAX_PENDING_REQUESTS = 256;
 const MAX_RESTARTS = 3;
 /** When true, exit handler must not respawn (user/settings shutdown). */
 let intentionalShutdown = false;
@@ -37,19 +37,16 @@ function spawnWorker(): UtilityProcess {
     stdio: 'pipe'
   });
 
-  child.on('spawn', () => {
-    workerReady = true;
-    restartAttempts = 0;
-  });
-
+  const startedAt = Date.now();
   child.on('exit', (code) => {
-    workerReady = false;
+    if (worker !== child) return;
     worker = null;
     rejectAllPending(`AI worker завершился (код ${code ?? 'unknown'})`);
     if (intentionalShutdown) {
       intentionalShutdown = false;
       return;
     }
+    if (Date.now() - startedAt >= 60_000) restartAttempts = 0;
     if (restartAttempts < MAX_RESTARTS) {
       restartAttempts += 1;
       worker = spawnWorker();
@@ -69,6 +66,7 @@ function spawnWorker(): UtilityProcess {
   });
 
   child.on('message', (msg: WorkerResponse) => {
+    if (worker !== child) return;
     for (const [id, req] of [...pending.entries()]) {
       if (req.filter && !req.filter(msg)) continue;
       pending.delete(id);
@@ -81,7 +79,8 @@ function spawnWorker(): UtilityProcess {
 }
 
 export function ensureAiWorker(): UtilityProcess {
-  if (!worker || !workerReady) {
+  if (!worker) {
+    restartAttempts = 0;
     worker = spawnWorker();
   }
   return worker;
@@ -98,11 +97,11 @@ export function shutdownAiWorker(): void {
     }
   }
   worker = null;
-  workerReady = false;
   rejectAllPending('AI worker остановлен');
 }
 
 function sendRequest(msg: WorkerRequest, filter?: (response: WorkerResponse) => boolean): Promise<WorkerResponse> {
+  if (pending.size >= MAX_PENDING_REQUESTS) return Promise.reject(new Error('AI worker занят. Повторите запрос позже.'));
   const child = ensureAiWorker();
   const id = ++requestSeq;
 
@@ -124,7 +123,13 @@ function sendRequest(msg: WorkerRequest, filter?: (response: WorkerResponse) => 
       filter
     });
 
-    child.postMessage(msg);
+    try {
+      child.postMessage(msg);
+    } catch (error) {
+      clearTimeout(timer);
+      pending.delete(id);
+      reject(error);
+    }
   });
 }
 
@@ -173,21 +178,34 @@ export async function downloadModelInWorker(
         });
       }
       if (msg.type === 'download-complete' && msg.role === role) {
+        child.off('exit', onExit);
         child.off('message', onMessage);
         resolve({ modelId: msg.modelId });
       }
       if (msg.type === 'download-error' && msg.role === role) {
+        child.off('exit', onExit);
         child.off('message', onMessage);
         reject(new Error(msg.message));
       }
       if (msg.type === 'error') {
+        child.off('exit', onExit);
         child.off('message', onMessage);
         reject(new Error(msg.message));
       }
     };
 
+    const onExit = () => {
+      child.off('exit', onExit);
+      child.off('message', onMessage);
+      reject(new Error('AI worker завершился'));
+    };
+    child.once('exit', onExit);
     child.on('message', onMessage);
-    child.postMessage({ type: 'download-model', role, modelsDir, resources } satisfies WorkerRequest);
+    try {
+      child.postMessage({ type: 'download-model', role, modelsDir, resources } satisfies WorkerRequest);
+    } catch {
+      onExit();
+    }
   });
 }
 
@@ -244,6 +262,7 @@ export async function testModelInWorker(
 
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
+      child.off('exit', onExit);
       child.off('message', onMessage);
       reject(new Error('Тест модели занял слишком много времени'));
     }, timeoutMs);
@@ -251,18 +270,31 @@ export async function testModelInWorker(
     const onMessage = (msg: WorkerResponse) => {
       if (msg.type === 'test-result' && msg.role === role) {
         clearTimeout(timer);
+        child.off('exit', onExit);
         child.off('message', onMessage);
         resolve({ ok: msg.ok, message: msg.message, vectorDim: msg.vectorDim });
       }
       if (msg.type === 'error') {
         clearTimeout(timer);
+        child.off('exit', onExit);
         child.off('message', onMessage);
         reject(new Error(msg.message));
       }
     };
 
+    const onExit = () => {
+      clearTimeout(timer);
+      child.off('exit', onExit);
+      child.off('message', onMessage);
+      reject(new Error('AI worker завершился'));
+    };
+    child.once('exit', onExit);
     child.on('message', onMessage);
-    child.postMessage({ type: 'test-model', role, modelsDir, resources } satisfies WorkerRequest);
+    try {
+      child.postMessage({ type: 'test-model', role, modelsDir, resources } satisfies WorkerRequest);
+    } catch {
+      onExit();
+    }
   });
 }
 

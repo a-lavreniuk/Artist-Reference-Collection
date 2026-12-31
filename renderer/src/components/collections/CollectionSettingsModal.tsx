@@ -239,12 +239,7 @@ export default function CollectionSettingsModal({
                           setDuplicateName(false);
                         }
                       }}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter') {
-                          event.preventDefault();
-                          void submit();
-                        }
-                      }}
+                      data-modal-submit=""
                     />
                     <button
                       className="input-inline-icon input-inline-icon-floating input-clear-btn input-inline-icon--close arc-icon-close"
@@ -309,7 +304,7 @@ export default function CollectionSettingsModal({
               </button>
               <button
                 type="button"
-                className="btn btn-brand btn-ds btn-s"
+                data-modal-default="" className="btn btn-brand btn-ds btn-s"
                 disabled={primarySaveDisabled}
                 onClick={() => void submit()}
               >

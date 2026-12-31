@@ -1,3 +1,4 @@
+import { verifyModelDir } from './modelIntegrity';
 import { existsSync } from 'fs';
 import { mkdir, rm, stat } from 'fs/promises';
 import path from 'path';
@@ -10,7 +11,6 @@ import type {
   SearchModelId
 } from './types';
 import {
-  SIGLIP_FILES,
   MODEL_CATALOG,
   MODEL_ROLES,
   SEARCH_ROLE_BY_ID,
@@ -76,11 +76,7 @@ function catalogFiles(entry: ModelCatalogEntry): Array<{ name: string; role: str
 
 async function transformersModelInstalled(userDataPath: string, entry: ModelCatalogEntry): Promise<boolean> {
   const dir = transformersModelDir(userDataPath, entry);
-  const checks = await Promise.all(Object.entries(SIGLIP_FILES).map(async ([name, size]) => {
-    const info = await stat(path.join(dir, name)).catch(() => null);
-    return info?.size === size;
-  }));
-  return checks.every(Boolean);
+  return verifyModelDir(dir, entry.role);
 }
 
 async function llamaModelInstalled(userDataPath: string, entry: ModelCatalogEntry): Promise<boolean> {
@@ -91,9 +87,6 @@ export function catalogFilesDir(userDataPath: string, entry: ModelCatalogEntry):
   return entry.role === 'caption' ? path.join(llamaModelsDir(userDataPath), 'Qwen3-VL-4B-Instruct') : llamaModelsDir(userDataPath);
 }
 
-function minBytesForCatalogFile(_role: string): number {
-  return 1024 * 1024;
-}
 
 export type ModelDiskFileSnapshot = {
   name: string;
@@ -126,24 +119,7 @@ export async function snapshotLlamaModelFiles(
 }
 
 async function catalogFilesInstalled(userDataPath: string, entry: ModelCatalogEntry): Promise<boolean> {
-  const files = catalogFiles(entry);
-  if (files.length === 0) return false;
-  const dir = catalogFilesDir(userDataPath, entry);
-  for (const file of files) {
-    const filePath = path.join(dir, file.name);
-    if (!existsSync(filePath)) return false;
-    try {
-      const s = await stat(filePath);
-      if (s.size <= minBytesForCatalogFile(file.role)) return false;
-      if (entry.role === 'caption') {
-        const expected = file.role === 'weights' ? 2497282336 : 836180640;
-        if (s.size !== expected) return false;
-      }
-    } catch {
-      return false;
-    }
-  }
-  return true;
+  return verifyModelDir(catalogFilesDir(userDataPath, entry), entry.role);
 }
 
 /** Файлы модели на диске (без manifest — для проверки сразу после загрузки). */
@@ -241,7 +217,9 @@ export async function deleteInstalledModel(
   }
   const files = catalogFiles(entry);
   for (const file of files) {
-    await rmWithLockRetry(path.join(catalogFilesDir(userDataPath, entry), file.name), { force: true });
+    const target = path.join(catalogFilesDir(userDataPath, entry), file.name);
+    await rmWithLockRetry(target, { force: true });
+    await rmWithLockRetry(target + '.part', { force: true });
   }
 }
 

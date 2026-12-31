@@ -2,8 +2,9 @@ import { getArcMediaServerOrigin } from '../media/mediaServerHost';
 import { getCardByIdFromDb } from '../storage/libraryStorage';
 import { readCardJson } from '../storage/cardFolder';
 import { getCardDisplayPaletteRows } from '../storage/palette';
-import { resolvePathToMediaUrl } from '../toFileUrlHelper';
-import { isVideoExt } from '../ffmpeg';
+import path from 'path';
+import { buildMediaServerUrl, existingChild } from '../media/arcMediaPath';
+import { registerMediaStagingToken } from '../media/mediaStagingTokens';
 
 export async function getCardDisplayPalette(
   libraryRoot: string,
@@ -27,7 +28,11 @@ export async function resolveCardMediaUrl(
       : row.originalRel;
   if (!rel) return null;
   const origin = getArcMediaServerOrigin();
-  return resolvePathToMediaUrl(rel, libraryRoot, isVideoExt, origin);
+  if (!origin) return null;
+  const file = path.resolve(libraryRoot, rel);
+  if (!(await existingChild(libraryRoot, file))) return null;
+  const token = await registerMediaStagingToken(file, libraryRoot);
+  return token ? buildMediaServerUrl(new URL(origin).origin, { stg: token }) : null;
 }
 
 export async function getCardMediaRel(

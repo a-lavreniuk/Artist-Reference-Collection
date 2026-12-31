@@ -20,10 +20,16 @@ import { readModelManifest, writeModelManifest, type LlamaRuntimeManifestEntry }
 
 const execFileAsync = promisify(execFile);
 
-async function verifyCudaArchive(file: string, expected: string): Promise<void> {
+const cpuHashes: Record<string, string> = {
+  "llama-b8466-bin-win-cpu-x64.zip": "27d133c867a8b383fe663a0c8f35dc33d9983581d2ed1d5f0eb2cc4e0d606c78",
+  "llama-b8466-bin-macos-arm64.tar.gz": "5521e6731b16dd94745d59a1d8b915424deb181eafcedcee5262170afac4ab30",
+  "llama-b8466-bin-macos-x64.tar.gz": "98bd2a18da5e4cc74c1db5c28db5f3779fe7dc16d53a89c94003b3e5035f7f0b"
+};
+
+async function verifyRuntimeArchive(file: string, expected: string): Promise<void> {
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
-  if (hash.digest('hex') !== expected) throw new Error('Контрольная сумма CUDA-компонентов не совпадает.');
+  if (hash.digest('hex') !== expected) throw new Error('Контрольная сумма архива llama.cpp не совпадает.');
 }
 
 export function llamaRuntimeRootDir(userDataPath: string): string {
@@ -292,7 +298,7 @@ async function ensureCudaCudartLibs(
     await downloadToFile(githubReleaseAssetUrl(cudart.archive, 'cuda'), archivePath, (p, bytes) => {
       onProgress?.(Math.max(0, Math.min(95, Math.round(p * 0.9))), bytes);
     });
-    await verifyCudaArchive(archivePath, '8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6');
+    await verifyRuntimeArchive(archivePath, '8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6');
     onProgress?.(92);
     await extractArchive(archivePath, extractDir, cudart.format);
     onProgress?.(96);
@@ -367,7 +373,8 @@ export async function ensureLlamaRuntime(
     await downloadToFile(githubReleaseAssetUrl(asset.archive, variant), archivePath, (p, bytes) => {
       onProgress?.(Math.max(0, Math.min(90, Math.round(p * serverProgressScale))), bytes);
     });
-    if (variant === 'cuda') await verifyCudaArchive(archivePath, '6a09cb16ca2faecd9495eb6e4f4261b31c22ee666a5740a17f18990c5e1ff39b');
+    if (variant === 'cpu') await verifyRuntimeArchive(archivePath, cpuHashes[asset.archive]);
+    else await verifyRuntimeArchive(archivePath, '6a09cb16ca2faecd9495eb6e4f4261b31c22ee666a5740a17f18990c5e1ff39b');
     onProgress?.(variant === 'cuda' ? 52 : 90);
     await extractArchive(archivePath, extractDir, asset.format);
     onProgress?.(variant === 'cuda' ? 56 : 95);

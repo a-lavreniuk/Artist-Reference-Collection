@@ -225,7 +225,7 @@ export function normalizeMoodboardBoard(raw: unknown): MoodboardBoardV1 {
           const height = typeof sh.height === 'number' && Number.isFinite(sh.height) ? sh.height : undefined;
           const x2 = typeof sh.x2 === 'number' && Number.isFinite(sh.x2) ? sh.x2 : undefined;
           const y2 = typeof sh.y2 === 'number' && Number.isFinite(sh.y2) ? sh.y2 : undefined;
-          return { id, type, x, y, width, height, x2, y2, rotation, color, strokeWidth, zIndex };
+          return { id, type, x, y, width, height, x2, y2, rotation, color, strokeWidth, zIndex } as const;
         })
         .filter((x): x is NonNullable<typeof x> => x !== null)
     : [];
@@ -247,7 +247,7 @@ export function normalizeMoodboardBoard(raw: unknown): MoodboardBoardV1 {
             t.align === 'left' || t.align === 'center' || t.align === 'right' ? t.align : 'left';
           const rotation = typeof t.rotation === 'number' && Number.isFinite(t.rotation) ? t.rotation : 0;
           const zIndex = typeof t.zIndex === 'number' && Number.isFinite(t.zIndex) ? t.zIndex : 0;
-          return { id, x, y, width, content, color, fontSize, align, rotation, zIndex };
+          return { id, x, y, width, content, color, fontSize, align, rotation, zIndex } as const;
         })
         .filter((x): x is NonNullable<typeof x> => x !== null)
     : [];

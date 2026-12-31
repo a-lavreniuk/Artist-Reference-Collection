@@ -275,7 +275,7 @@ export default function MoodboardKonvaStage({
       return;
     }
 
-    if (mainTool === 'select' && (e.target === stage || e.target === layerRef.current)) {
+    if (mainTool === 'select' && (e.target === stage || Object.is(e.target, layerRef.current))) {
       onSelect(null);
     }
   };
@@ -423,7 +423,7 @@ export default function MoodboardKonvaStage({
             y={-1000000}
             width={2000000}
             height={2000000}
-            fillPatternImage={dotPattern}
+            ref={(rect) => { rect?.fillPatternImage(dotPattern); }}
             fillPatternRepeat="repeat"
             listening={false}
           />

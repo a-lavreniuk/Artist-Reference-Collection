@@ -1,4 +1,7 @@
-import { app, BrowserWindow, Menu, nativeTheme } from 'electron';
+import { safeErrorSummary } from './privateLog';
+import { shutdownMediaProcesses } from './mediaProcesses';
+import { registerArcWindow, isArcDevelopment } from './arcIpc';
+import { app, BrowserWindow, dialog, Menu, nativeTheme } from 'electron';
 import path from 'path';
 
 import { configureAppProfile } from './appProfile';
@@ -16,11 +19,11 @@ configureAppProfile();
 function installMainProcessErrorHandlers(): void {
   process.on('uncaughtException', (err) => {
     recordDiagnosticEvent(app.getPath('userData'), 'app_unhandled_exception', 'error');
-    console.error('[ARC] uncaughtException', err);
+    console.error('[ARC] uncaughtException', safeErrorSummary(err));
   });
   process.on('unhandledRejection', (reason) => {
     recordDiagnosticEvent(app.getPath('userData'), 'app_unhandled_rejection', 'error');
-    console.error('[ARC] unhandledRejection', reason);
+    console.error('[ARC] unhandledRejection', safeErrorSummary(reason));
   });
 }
 
@@ -29,16 +32,20 @@ recordDiagnosticEvent(app.getPath('userData'), 'app_started', 'info');
 
 const mcpStdioMode = isMcpStdioArgv();
 if (mcpStdioMode) {
+  // The headless bridge uses Node HTTP and must not open the desktop Chromium cache.
+  app.disableHardwareAcceleration();
+  app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
+  app.commandLine.appendSwitch('disable-http-cache');
   silenceStdoutLogging();
 } else {
-  registerArcProtocolClient();
+  if (!app.commandLine.hasSwitch('arc-temporary-profile')) registerArcProtocolClient();
   if (!bindDeepLinkSingleInstance()) {
     process.exit(0);
   }
 }
 
 import { appIconPath } from './appIcon';
-import { registerDevToolsShortcuts, toggleDevTools, unregisterDevToolsShortcuts } from './devTools';
+import { bindDevToolsShortcuts } from './devTools';
 import { registerArcIpc } from './ipc';
 import { readLibraryRootSync, reconcileLibraryRootConfig } from './libraryRootConfig';
 import { refreshBrandingIconIfNeeded } from './libraryFolderIcon';
@@ -47,19 +54,19 @@ import { shutdownArcMediaServer, startArcMediaServer } from './media/mediaServer
 import { clearMediaStagingTokens } from './media/mediaStagingTokens';
 import { startImportApiServer, stopImportApiServer } from './importApi/importApiHost';
 import { startMcpServer, stopMcpServer } from './mcp/mcpHost';
-import { registerMcpSetupIpc } from './mcp/mcpSetupClipboard';
+import { registerCredentialIpc } from './mcp/mcpSetupClipboard';
 import { createAppTray, destroyAppTray } from './tray';
 import { consumeStartupAppMenuCommand, registerAppMenuIpc } from './appMenuCommands';
 import { isSilentStartupAppMenuCommand, parseAppMenuCommandFromArgv } from './appMenuCommandParse';
 import { bindFileDropGuards } from './fileDropGuards';
 import { bindRendererShortcuts } from './rendererShortcuts';
-import { applyStoredLaunchAtLogin, readAppPreferences, readAppPreferencesSync, registerAppPreferencesIpc, shouldStartHiddenInTray } from './appPreferences';
-import { refreshAutoHiddenSignalHeartbeat, syncPendingHiddenAutostartMarker } from './launchAtLogin';
+import { applyStoredLaunchAtLogin, getPreferenceWarning, readAppPreferences, readAppPreferencesSync, registerAppPreferencesIpc, shouldStartHiddenInTray } from './appPreferences';
+import { LAUNCH_AT_LOGIN_ARG, LAUNCH_AT_LOGIN_HIDDEN_ARG, refreshAutoHiddenSignalHeartbeat, syncPendingHiddenAutostartMarker } from './launchAtLogin';
 import {
   isAutostartDiagnosticsEnabled,
   logAutostartDecision
 } from './autostartDebugLog';
-import { registerAutoImportIpc, restartAutoImportWatcher } from './autoImportWatcher';
+import { registerAutoImportIpc, restartAutoImportWatcher, stopAutoImportWatcher } from './autoImportWatcher';
 import { applyStoredScreenshotShortcut, unregisterScreenshotShortcuts } from './screenshotShortcut';
 import { registerScreenshotIpc } from './screenshotCapture';
 import { destroyScreenshotOverlay, registerScreenshotPickerIpc } from './screenshotOverlay';
@@ -120,13 +127,15 @@ function createWindow(onboardingMode = false): BrowserWindow {
     ...(process.platform === 'win32' ? { roundedCorners: onboardingMode } : {}),
     icon: iconPath,
     webPreferences: {
+      devTools: isArcDevelopment(),
       preload: preloadPath,
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       backgroundThrottling: false
     }
   });
+  registerArcWindow(win.webContents, 'index.html');
 
   win.setBackgroundColor('#1a1a1e');
   bindMainWindow(win);
@@ -149,19 +158,9 @@ function createWindow(onboardingMode = false): BrowserWindow {
   });
 
   bindRendererShortcuts(win);
+  if (isArcDevelopment()) bindDevToolsShortcuts(win);
 
-  win.webContents.on('before-input-event', (event, input) => {
-    if (input.type !== 'keyDown') return;
-    const key = input.key.toLowerCase();
-    const openInspector =
-      key === 'f12' || (input.control && input.shift && (key === 'i' || input.code === 'KeyI'));
-    if (openInspector) {
-      toggleDevTools();
-      event.preventDefault();
-    }
-  });
-
-  const dev = process.env.NODE_ENV === 'development';
+  const dev = isArcDevelopment();
 
   if (dev) {
     void win.loadURL('http://localhost:5173');
@@ -180,11 +179,12 @@ if (!mcpStdioMode) {
 }
 
 app.whenReady().then(async () => {
+  await readAppPreferences();
   if (mcpStdioMode) {
     try {
       await runMcpStdioHost();
     } catch (err) {
-      console.error('[ARC MCP stdio]', err instanceof Error ? err.message : err);
+      console.error('[ARC MCP stdio]', safeErrorSummary(err));
       app.exit(1);
     }
     return;
@@ -196,14 +196,14 @@ app.whenReady().then(async () => {
   try {
     await startImportApiServer();
   } catch (err) {
-    console.error('[ARC Import API] failed to start:', err);
+    console.error('[ARC Import API] failed to start:', safeErrorSummary(err));
     recordDiagnosticEvent(app.getPath('userData'), 'startup_import_api_failed', 'error');
   }
 
   try {
     await startMcpServer();
   } catch (err) {
-    console.error('[ARC MCP] failed to start:', err);
+    console.error('[ARC MCP] failed to start:', safeErrorSummary(err));
     recordDiagnosticEvent(app.getPath('userData'), 'startup_mcp_failed', 'error');
   }
 
@@ -221,13 +221,13 @@ app.whenReady().then(async () => {
   logAutostartDecision('startup', {
     diagnosticsEnabled: isAutostartDiagnosticsEnabled(),
     platform: process.platform,
-    argv: process.argv,
+    startupFlags: process.argv.filter(arg => [LAUNCH_AT_LOGIN_ARG, LAUNCH_AT_LOGIN_HIDDEN_ARG, '--arc-autostart-debug'].includes(arg)),
     prefs: {
       launchAtLogin: prefsEarly.launchAtLogin,
       launchAtLoginHidden: prefsEarly.launchAtLoginHidden,
       onboardingSetupCompleted: prefsEarly.onboardingSetupCompleted
     },
-    loginItemSettings: app.getLoginItemSettings(),
+    openAtLogin: app.getLoginItemSettings().openAtLogin,
     startHiddenInTray,
     startupMenuCommand
   });
@@ -254,7 +254,7 @@ app.whenReady().then(async () => {
     const { getMigrationStatus } = await import('./multiLibrary');
     migrationStatus = await getMigrationStatus();
   } catch (err) {
-    console.error('[ARC] library migration check:', err);
+    console.error('[ARC] library migration check:', safeErrorSummary(err));
   }
   // Self-named wrap locks the folder on Windows if SQLite stays open — wait until the user finishes the modal.
   const deferLibraryOpen = migrationStatus.status === 'needs_wrap_name';
@@ -264,14 +264,14 @@ app.whenReady().then(async () => {
       await ensureLibraryReady(libraryRootEarly);
       setLoadingSplashMilestone(25, 'Подготовка базы данных…');
     } catch (err) {
-      console.error('[ARC] ensureLibraryReady at startup:', err);
+      console.error('[ARC] ensureLibraryReady at startup:', safeErrorSummary(err));
       recordDiagnosticEvent(app.getPath('userData'), 'startup_library_failed', 'error');
     }
   }
   await startArcMediaServer(libraryRootEarly);
   registerArcIpc();
   registerAppPreferencesIpc();
-  registerMcpSetupIpc();
+  registerCredentialIpc(getMainWindow);
   registerWindowChromeIpc();
   registerAppMenuIpc();
   registerScreenshotIpc();
@@ -284,7 +284,6 @@ app.whenReady().then(async () => {
   void applyStoredScreenshotShortcut();
   registerArcUpdaterIpc();
   registerAiIpc();
-  registerDevToolsShortcuts();
 
   setLoadingSplashMilestone(35, 'Загрузка интерфейса…');
   const prefs = await readAppPreferences();
@@ -292,8 +291,14 @@ app.whenReady().then(async () => {
   if (prefs.aiSemanticSearchEnabled || prefs.aiSearchEnabled) scheduleIdleIndexing();
   const needsSetup = needsOnboardingSetup(readLibraryRootSync(), prefs.onboardingSetupCompleted);
   const mainWin = createWindow(needsSetup);
+  const preferenceWarning = getPreferenceWarning();
+  if (preferenceWarning) {
+    mainWin.once('show', () => {
+      void dialog.showMessageBox(mainWin, { type: 'warning', message: preferenceWarning });
+    });
+  }
   mainWin.webContents.once('did-finish-load', () => {
-    void refreshBrandingIconIfNeeded().catch((error) => console.warn('ARC folder icon', error));
+    void refreshBrandingIconIfNeeded().catch((error) => console.warn('ARC folder icon', safeErrorSummary(error)));
     setLoadingSplashMilestone(55, 'Подготовка данных…');
   });
   void waitForLoadingBootstrapComplete();
@@ -338,16 +343,18 @@ if (!mcpStdioMode) {
     if (quitCleanupStarted) return;
     event.preventDefault();
     quitCleanupStarted = true;
+    stopAutoImportWatcher();
+    shutdownMediaProcesses();
     void (async () => {
       try {
         syncPendingHiddenAutostartMarker(readAppPreferencesSync());
+        await import('./clipboardImport').then(m => m.cleanupClipboardImports()).catch(() => undefined);
         await refreshLibrarySessionSnapshotFromDisk();
         shutdownArcMediaServer();
         clearMediaStagingTokens();
         stopImportApiServer();
         await stopMcpServer();
         destroyAppTray();
-        unregisterDevToolsShortcuts();
         unregisterScreenshotShortcuts();
         destroyScreenshotOverlay();
         destroyScreenshotWindowPicker();
@@ -361,12 +368,6 @@ if (!mcpStdioMode) {
             setTimeout(resolve, 4000);
           })
         ]);
-        try {
-          const { stopAutoImportWatcher } = await import('./autoImportWatcher');
-          stopAutoImportWatcher();
-        } catch {
-          /* ignore */
-        }
       } finally {
         app.quit();
       }

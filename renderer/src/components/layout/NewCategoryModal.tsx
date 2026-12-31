@@ -98,12 +98,9 @@ export default function NewCategoryModal({ onClose, onSubmit }: Props) {
                       setError(null);
                     }
                   }}
+                  data-modal-submit=""
                   onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault();
-                      void handleSubmit();
-                      return;
-                    }
+                    if (event.nativeEvent.isComposing || event.repeat) return;
                     if (event.key === 'Escape') {
                       if (!newCategoryName.trim() && lastNonEmptyNameRef.current) {
                         event.preventDefault();
@@ -143,7 +140,7 @@ export default function NewCategoryModal({ onClose, onSubmit }: Props) {
               </button>
               <button
                 type="button"
-                className="btn btn-brand btn-ds btn-s"
+                data-modal-default="" className="btn btn-brand btn-ds btn-s"
                 disabled={isSaving}
                 onClick={() => void handleSubmit()}
               >

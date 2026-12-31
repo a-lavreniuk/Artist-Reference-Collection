@@ -67,7 +67,6 @@ async function saveLocalToken() {
   if (!localTokenInput) return;
   const token = localTokenInput.value.trim();
   await chrome.storage.local.set({ [TOKEN_STORAGE_KEY]: token });
-  setSubtitle(token ? 'Token saved' : 'Token cleared', token ? 'ok' : undefined);
   await refreshConnectionStatus();
 }
 
@@ -115,6 +114,9 @@ function openWebsite() {
 }
 
 function bindStaticLabels() {
+  document.getElementById('arc-token-help').textContent = msg('tokenHelp');
+  if (localTokenInput) localTokenInput.placeholder = msg('tokenPlaceholder');
+  if (saveTokenBtn) saveTokenBtn.textContent = msg('saveToken');
   if (websiteBtn) {
     websiteBtn.textContent = msg('goToWebsite');
     websiteBtn.disabled = !ARC_WEBSITE_URL;
@@ -270,7 +272,7 @@ function showOfflineLayout(pending, queueMax) {
   modalEl?.classList.add('is-offline');
   modalEl?.classList.remove('is-disabled');
   setSubtitle(msg('statusOffline'), 'danger');
-  if (slot1El) slot1El.textContent = msg('modalQueueBody');
+  if (slot1El) slot1El.textContent = msg('queueHelp');
   if (slot2El) {
     slot2El.textContent =
       pending > 0 ? msg('offlineToastQueue', [String(pending), String(queueMax)]) : msg('popupOfflineQueueEmpty');
@@ -445,7 +447,7 @@ async function refreshConnectionStatus() {
 
   if (res?.arc?.reason === 'unauthorized') {
     showOfflineLayout(pending, queueMax);
-    setSubtitle('Set local token from ARC settings', 'danger');
+    setSubtitle(msg('tokenRequired'), 'danger');
     await detectBulkSections();
     return;
   }

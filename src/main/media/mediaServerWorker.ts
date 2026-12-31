@@ -1,7 +1,10 @@
+import { randomBytes } from 'crypto';
+import { acceptsLocalRequest } from '../localHttpPolicy';
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import {
+  existingChild,
   isAllowedMediaExt,
   mimeForMediaExt,
   resolveMediaAbsFromParams
@@ -15,6 +18,7 @@ type StagingEntry = {
   expiresAt: number;
 };
 
+const mediaPath = '/' + randomBytes(24).toString('hex');
 let libraryRoot: string | null = null;
 let rootsByLibraryId = new Map<string, string>();
 let activeTab: MediaSectionTab | null = 'gallery';
@@ -40,7 +44,7 @@ function mediaResponseHeaders(
     'Content-Type': mimeForMediaExt(ext),
     'Cache-Control': 'private, max-age=86400',
     'Accept-Ranges': 'bytes',
-    'Access-Control-Allow-Origin': '*',
+    'X-Content-Type-Options': 'nosniff',
     ...extra
   };
 }
@@ -115,7 +119,13 @@ function sendFile(
   pipeReadStream(req, res, abs, 0, fileSize - 1);
 }
 
-function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
+async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  if (!acceptsLocalRequest(req, 'media', process.argv.includes('--arc-dev-media'))) {
+    reject(res, 403);
+    return;
+  }
+  if (req.headers.origin) res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
+  res.setHeader('Vary', 'Origin');
   pruneExpiredStaging();
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     reject(res, 405);
@@ -130,6 +140,11 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
     return;
   }
 
+  // External clients receive only an expiring single-file staging token.
+  if (parsed.pathname !== mediaPath + '/' && !(parsed.pathname === '/' && parsed.searchParams.get('stg'))) {
+    reject(res, 404);
+    return;
+  }
   const sect = parsed.searchParams.get('sect');
   const genAtStart = mediaGeneration;
   if (!isSectionAllowed(sect)) {
@@ -137,7 +152,7 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
     return;
   }
 
-  const abs = resolveMediaAbsFromParams(
+  let abs = resolveMediaAbsFromParams(
     libraryRoot,
     parsed.searchParams.get('rel'),
     parsed.searchParams.get('stg'),
@@ -147,6 +162,15 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
       rootsByLibraryId
     }
   );
+  if (abs && !parsed.searchParams.get('stg')) {
+    const id = parsed.searchParams.get('lib')?.trim();
+    const root = id ? rootsByLibraryId.get(id) : libraryRoot;
+    abs = root ? await existingChild(root, abs) : null;
+  } else if (abs) {
+    // Tokens are issued for canonical paths. Reject a changed destination.
+    const current = await fs.promises.realpath(abs).catch(() => null);
+    if (current !== abs) abs = null;
+  }
   if (!abs) {
     reject(res, 404);
     return;
@@ -178,7 +202,7 @@ const server = http.createServer(handleRequest);
 server.listen(0, '127.0.0.1', () => {
   const addr = server.address();
   const port = typeof addr === 'object' && addr ? addr.port : 0;
-  const origin = `http://127.0.0.1:${port}`;
+  const origin = `http://127.0.0.1:${port}${mediaPath}`;
   process.parentPort.postMessage({ type: 'ready', origin });
 });
 

@@ -305,6 +305,8 @@ export async function storageSaveMoodboard(data: {
 }
 
 export async function storageGetSystem(): Promise<{
+  version: 1;
+  schemaVersion: number;
   duplicateSimilarityThresholdPct: number;
 } | null> {
   return arc().storageGetSystem();

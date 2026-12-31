@@ -92,11 +92,9 @@ async function isLlamaStackInstalled(userData, entry) {
 }
 
 async function loadSiglipEmbedders(hfId, modelsDir) {
-  const { env } = await import('@xenova/transformers');
-  env.cacheDir = path.join(modelsDir, 'transformers');
-  env.allowRemoteModels = false;
   return createSiglipEncoders(hfId, {
-    revision: MODEL_CATALOG.light.hfRevision, quantized: true, local_files_only: true
+    cache_dir: path.join(modelsDir, 'transformers'),
+    revision: MODEL_CATALOG.light.hfRevision, dtype: 'q8', local_files_only: true
   });
 }
 

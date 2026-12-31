@@ -1,14 +1,21 @@
+import { trackMediaProcess, stopMediaProcess } from './mediaProcesses';
 import { execFile, spawn } from 'child_process';
 import { promisify } from 'util';
 import fs from 'fs';
 import { rename, unlink } from 'fs/promises';
 import path from 'path';
 
-const execFileAsync = promisify(execFile) as (
+const execWithChild = promisify(execFile) as (
   file: string,
   args: readonly string[],
   options: { windowsHide?: boolean; timeout?: number; maxBuffer?: number }
-) => Promise<{ stdout: string | Buffer; stderr: string | Buffer }>;
+) => Promise<{ stdout: string | Buffer; stderr: string | Buffer }> & { child: import('child_process').ChildProcess };
+
+function execFileAsync(...params: Parameters<typeof execWithChild>) {
+  const result = execWithChild(...params);
+  trackMediaProcess(result.child);
+  return result;
+}
 
 /** Расширения видео, допустимые при импорте (совпадают с whitelist в renderer). */
 export const VIDEO_EXT = new Set([
@@ -81,6 +88,9 @@ function resolveBundledBinary(
     /* optional dependency resolution */
   }
 
+  if (__dirname.split(path.sep).includes('app.asar')) {
+    throw new Error('В дистрибутиве ARC отсутствует ' + fallbackName);
+  }
   return fallbackName;
 }
 
@@ -100,8 +110,7 @@ export function resolveFfprobeExecutable(): string {
     [process.env.FFPROBE_BIN, process.env.ARC_FFPROBE_PATH],
     () => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const mod = require('ffprobe-static') as { path: string };
-      return mod?.path ?? null;
+      return require('@derhuerst/ffprobe-static') as string | null;
     },
     'ffprobe'
   );
@@ -115,15 +124,16 @@ function runProcess(
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, {
       windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe']
+      stdio: ['ignore', 'ignore', 'pipe']
     });
+    trackMediaProcess(child);
     let stderr = '';
     const t = setTimeout(() => {
-      child.kill('SIGKILL');
+      stopMediaProcess(child);
       reject(new Error(`Таймаут ${timeoutMs} мс`));
     }, timeoutMs);
     child.stderr?.on('data', (d: Buffer) => {
-      stderr += d.toString();
+      stderr = (stderr + d.toString()).slice(-16384);
     });
     child.on('error', (err) => {
       clearTimeout(t);
@@ -165,7 +175,8 @@ export async function assembleHlsToMp4(
     'error',
     '-y',
     '-protocol_whitelist',
-    'http,https,tcp,tls,crypto',
+    'http,tcp,crypto',
+    '-f', 'hls',
     '-i',
     hlsUrl,
     '-c',
@@ -186,6 +197,7 @@ export async function assembleHlsToMp4(
     if (!fs.existsSync(tmpOut) || fs.statSync(tmpOut).size === 0) {
       throw new Error('ffmpeg не создал видеофайл из HLS');
     }
+    if (maxBytes && fs.statSync(tmpOut).size > maxBytes) throw new Error('File too large');
     await rename(tmpOut, outputMp4Abs);
   } catch (e) {
     try {
@@ -231,6 +243,7 @@ export async function extractVideoFrameToJpeg(
     '-loglevel',
     'error',
     '-y',
+    '-nostdin', '-protocol_whitelist', 'file',
     ...buildFfmpegSeekArgs(options?.atMs),
     '-i',
     inputAbs,
@@ -281,6 +294,7 @@ export async function extractVideoFrameToPng(
     '-loglevel',
     'error',
     '-y',
+    '-nostdin', '-protocol_whitelist', 'file',
     ...buildFfmpegSeekArgs(options?.atMs),
     '-i',
     inputAbs,
@@ -313,6 +327,7 @@ export async function probeVideoDurationMs(inputAbs: string): Promise<number | n
   const args = [
     '-v',
     'error',
+    '-protocol_whitelist', 'file',
     '-show_entries',
     'format=duration',
     '-of',
@@ -374,6 +389,7 @@ export async function probeVideoTechnicalMeta(inputAbs: string): Promise<VideoTe
   const args = [
     '-v',
     'error',
+    '-protocol_whitelist', 'file',
     '-select_streams',
     'v:0',
     '-show_entries',

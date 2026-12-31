@@ -1,3 +1,4 @@
+import { atomicWriteJsonFile } from '../storage/atomicWrite';
 import { promises as fs } from 'fs';
 import path from 'path';
 
@@ -21,7 +22,7 @@ function validEvent(value: unknown, now: number): value is DiagnosticEvent {
 export async function readDiagnosticJournal(directory: string, now = Date.now()): Promise<DiagnosticJournal> {
   try {
     const file = path.join(directory, 'support-diagnostics.json');
-    const stat = await fs.stat(file);
+    const stat = await fs.lstat(file);
     if (!stat.isFile() || stat.size > MAX_BYTES) return { v: 1, events: [] };
     const parsed: unknown = JSON.parse(await fs.readFile(file, 'utf8'));
     if (!parsed || typeof parsed !== 'object' || (parsed as DiagnosticJournal).v !== 1 || !Array.isArray((parsed as DiagnosticJournal).events)) return { v: 1, events: [] };
@@ -31,6 +32,7 @@ export async function readDiagnosticJournal(directory: string, now = Date.now())
   }
 }
 
+const queued = new Map<string, DiagnosticEvent[]>();
 let writes = Promise.resolve();
 /** Flush queued writes before taking the snapshot sent with the user's consent. */
 export async function getDiagnosticSnapshot(directory: string): Promise<DiagnosticJournal> {
@@ -39,11 +41,15 @@ export async function getDiagnosticSnapshot(directory: string): Promise<Diagnost
 }
 export function recordDiagnosticEvent(directory: string, code: DiagnosticCode, level: DiagnosticEvent['level']): void {
   if (!DIAGNOSTIC_CODES.includes(code) || !['info', 'warn', 'error'].includes(level)) return;
+  const batch = queued.get(directory) ?? [];
+  batch.push({ code, level, at: Date.now() });
+  if (batch.length > MAX_EVENTS) batch.shift();
+  if (queued.has(directory)) return;
+  queued.set(directory, batch);
   writes = writes.then(async () => {
-    const now = Date.now();
-    const journal = await readDiagnosticJournal(directory, now);
-    journal.events = [...journal.events, { code, level, at: now }].slice(-MAX_EVENTS);
-    await fs.mkdir(directory, { recursive: true });
-    await fs.writeFile(path.join(directory, 'support-diagnostics.json'), JSON.stringify(journal), { encoding: 'utf8', mode: 0o600 });
+    queued.delete(directory);
+    const journal = await readDiagnosticJournal(directory);
+    journal.events = [...journal.events, ...batch].slice(-MAX_EVENTS);
+    await atomicWriteJsonFile(directory, path.join(directory, 'support-diagnostics.json'), journal, 0);
   }).catch(() => undefined);
 }

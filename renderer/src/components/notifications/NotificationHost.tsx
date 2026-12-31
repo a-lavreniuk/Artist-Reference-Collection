@@ -1,3 +1,4 @@
+import { isContextMenuOpen, isEditableTarget } from '../../shortcuts/shortcutGuards';
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import ToastAlert, { type ToastAlertVariant } from '../alert/ToastAlert';
@@ -130,9 +131,15 @@ export default function NotificationHost({ children }: { children: React.ReactNo
   useEffect(() => {
     if (alerts.length === 0) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.isComposing) return;
+      if (event.altKey || event.ctrlKey || event.shiftKey || event.metaKey) return;
+      if (isContextMenuOpen() || isEditableTarget(event.target)) return;
+      if (document.querySelector('[data-arc-dismiss-layer], .arc-card-detail-overlay, [role="listbox"]')) return;
       const top = alerts[alerts.length - 1];
-      if (top) dismiss(top.id);
+      if (top) {
+        event.preventDefault();
+        dismiss(top.id);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);

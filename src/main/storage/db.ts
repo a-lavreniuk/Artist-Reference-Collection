@@ -1,3 +1,4 @@
+import { prepareLibraryWriter } from './libraryDbPolicy';
 import Database from 'better-sqlite3';
 import { existsSync, mkdirSync } from 'fs';
 import path from 'path';
@@ -108,20 +109,20 @@ function tableHasColumn(db: Database.Database, table: string, column: string): b
 function ensureCardTagsSoftFk(db: Database.Database): void {
   const fks = db.prepare(`PRAGMA foreign_key_list(card_tags)`).all() as Array<{ table: string }>;
   if (!fks.some((fk) => fk.table === 'tags')) return;
-  db.exec('PRAGMA foreign_keys = OFF');
+  const automatic = tableHasColumn(db, 'card_tags', 'automatic') ? 'automatic' : '0';
   db.exec(`
-    CREATE TABLE IF NOT EXISTS card_tags_soft (
+    CREATE TABLE card_tags_soft (
       card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
       tag_id TEXT NOT NULL,
+      automatic INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (card_id, tag_id)
     );
-    INSERT OR IGNORE INTO card_tags_soft SELECT card_id, tag_id FROM card_tags;
+    INSERT INTO card_tags_soft SELECT card_id, tag_id, ${automatic} FROM card_tags;
     DROP TABLE card_tags;
     ALTER TABLE card_tags_soft RENAME TO card_tags;
     CREATE INDEX IF NOT EXISTS idx_card_tags_tag ON card_tags(tag_id);
     CREATE INDEX IF NOT EXISTS idx_card_tags_card ON card_tags(card_id);
   `);
-  db.exec('PRAGMA foreign_keys = ON');
 }
 
 function migrateLibraryDbSchema(db: Database.Database): void {
@@ -236,12 +237,20 @@ export function openLibraryDb(libraryRoot: string): Database.Database {
   const dbPath = indexDbPath(root);
   mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new Database(dbPath);
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-  db.exec(SCHEMA_SQL);
-  // Колонки is_deleted/deleted_at и idx_cards_deleted_added — только после ALTER на старых БД.
-  migrateLibraryDbSchema(db);
-  ensureShuffleSqlFunctions(db);
+  try {
+    prepareLibraryWriter(db);
+    // SQLite cannot change FK enforcement inside the migration transaction.
+    db.pragma('foreign_keys = OFF');
+    db.transaction(() => {
+      db.exec(SCHEMA_SQL);
+      migrateLibraryDbSchema(db);
+    })();
+    db.pragma('foreign_keys = ON');
+    ensureShuffleSqlFunctions(db);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   activeDb = db;
   activeRoot = root;
   return db;
@@ -273,6 +282,7 @@ export function withLibraryDbReadonly<T>(libraryRoot: string, fn: (db: Database.
     }
   }
   try {
+    db.pragma('trusted_schema = OFF');
     db.pragma('foreign_keys = ON');
     return fn(db);
   } finally {
@@ -321,17 +331,16 @@ export function withLibraryDb<T>(libraryRoot: string, fn: (db: Database.Database
   }
   let db: Database.Database;
   try {
-    db = new Database(dbPath);
+    db = new Database(dbPath, { fileMustExist: true });
   } catch {
     try {
-      db = new Database(flatIndexDbPath(root));
+      db = new Database(flatIndexDbPath(root), { fileMustExist: true });
     } catch {
       return null;
     }
   }
   try {
-    db.pragma('journal_mode = WAL');
-    db.pragma('foreign_keys = ON');
+    prepareLibraryWriter(db);
     return fn(db);
   } finally {
     try {

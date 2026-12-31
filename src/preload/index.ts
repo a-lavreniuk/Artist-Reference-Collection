@@ -96,7 +96,7 @@ contextBridge.exposeInMainWorld('arc', {
     }>,
   listImportableFilesInDirectory: (folderPath: string) =>
     ipcRenderer.invoke('arc:list-importable-files-in-directory', folderPath) as Promise<string[]>,
-  getPathsForDroppedFiles: (files: FileList) => pathsFromFileList(files),
+  getPathsForDroppedFiles: (files: FileList | File[]) => pathsFromFileList(files),
   getPathsForDroppedDataTransfer: (dt: DataTransfer) => pathsFromDroppedDataTransfer(dt),
   onFileDrop: (cb: (paths: string[]) => void) => registerFileDropListener(cb),
   importFiles: (absolutePaths: string[]) =>
@@ -546,8 +546,8 @@ contextBridge.exposeInMainWorld('arc', {
       aiGpuLayers: number;
       aiMaxRamMb: number;
     }>,
-  getMcpSetupPackage: () =>
-    ipcRenderer.invoke('arc:get-mcp-setup-package') as Promise<{ ok: true; text: string }>,
+  credentialAction: (target: 'extension' | 'mcp', action: 'copy' | 'rotate') =>
+    ipcRenderer.invoke('arc:credential-action', target, action) as Promise<boolean>,
   autoImportRescan: () => ipcRenderer.invoke('arc:auto-import-rescan') as Promise<{ ok: true }>,
   autoImportSnapshot: () => ipcRenderer.invoke('arc:auto-import-snapshot'),
   autoImportErrors: (query: unknown) => ipcRenderer.invoke('arc:auto-import-errors', query),

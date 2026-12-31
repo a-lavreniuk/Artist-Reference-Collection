@@ -1,3 +1,4 @@
+import { confirmMcpAction } from '../confirmMcpAction';
 import { z } from 'zod';
 import { applyAutoImportCommandForRoot, getAutoImportSnapshot } from '../../autoImportWatcher';
 import { runMcpRead, runMcpWrite } from '../mcpToolRuntime';
@@ -38,6 +39,10 @@ export function registerAutoImportTools(ctx: McpRegisterContext): void {
         sourceAction: sourceAction.optional()
       }
     }, async (input) => runMcpWrite(deps, async (root) => {
+      if (input.sourceAction === 'trash') {
+        await confirmMcpAction(deps, root, 'arc_create_auto_import_folder',
+          'Перемещать исходники в корзину после автоимпорта?', input.path);
+      }
       const folder = await applyAutoImportCommandForRoot(root, {
         type: 'save-folder',
         folder: {
@@ -67,6 +72,12 @@ export function registerAutoImportTools(ctx: McpRegisterContext): void {
     }, async ({ folderId: id, ...changes }) => runMcpWrite(deps, async (root) => {
       if (!Object.values(changes).some((value) => value !== undefined)) {
         throw new Error('Укажите хотя бы одну настройку для изменения');
+      }
+      const current = (await getAutoImportSnapshot(root))?.folders.find(folder => folder.id === id);
+      if ((changes.sourceAction ?? current?.sourceAction) === 'trash') {
+        await confirmMcpAction(deps, root, 'arc_update_auto_import_folder',
+          'Разрешить MCP изменить автоимпорт с перемещением исходников в корзину?',
+          changes.path ?? current?.path ?? id);
       }
       const folder = await applyAutoImportCommandForRoot(root, { type: 'update-folder', id, changes });
       return { folder };

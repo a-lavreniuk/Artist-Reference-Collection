@@ -3,7 +3,7 @@ import { runArcMoodboardLibraryDiag } from './arcMoodboardLibraryDiag';
 
 /** Регистрирует хук в DevTools; вызывается из App — не удаляется tree-shaking. */
 export function installArcMoodboardLibraryDiag(): void {
-  globalThis.__arcDiagMoodboardLibrary = runArcMoodboardLibraryDiag;
+  window.__arcDiagMoodboardLibrary = runArcMoodboardLibraryDiag;
 }
 
 function printAiIndexLog(payload: {

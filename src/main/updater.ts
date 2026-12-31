@@ -1,4 +1,7 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { safeErrorSummary } from './privateLog';
+import { hasWindowsPublisher } from './updatePublisher';
+import { arcIpc } from './arcIpc';
+import { app, BrowserWindow } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import { CancellationToken } from 'builder-util-runtime';
 import { readFile, writeFile, mkdir } from 'fs/promises';
@@ -64,6 +67,28 @@ async function writeLastSeenVersion(version: string): Promise<void> {
   await writeFile(lastSeenPath(), JSON.stringify({ version } satisfies LastSeenPayload, null, 2), 'utf8');
 }
 
+function validRelease(info: { version: string; files?: { url: string; sha512: string }[] }): boolean {
+  if (process.platform !== 'win32') return true;
+  if (!/^\d+\.\d+\.\d+$/.test(info.version)) return false;
+  const current = app.getVersion().split('.').map(Number);
+  const next = info.version.split('.').map(Number);
+  const first = next.findIndex((v, i) => v !== current[i]);
+  if (first < 0 || !(next[first] > current[first])) return false;
+  if ('packages' in info && info.packages != null) return false;
+  if (!Array.isArray(info.files) || info.files.length !== 1) return false;
+  const file = info.files[0];
+  if (!file || typeof file.url !== 'string' || typeof file.sha512 !== 'string' ||
+      !/^[A-Za-z0-9+/]{86}==$/.test(file.sha512)) return false;
+  try {
+    const url = new URL(file.url, ARC_SITE_RELEASE_FEED);
+    return url.origin === new URL(ARC_SITE_RELEASE_FEED).origin && !url.username && !url.password &&
+      !url.search && !url.hash && /^\/releases\/[A-Za-z0-9 ._-]+\.exe$/i.test(decodeURIComponent(url.pathname));
+  } catch {
+    return false;
+  }
+}
+
+let approvedVersion: string | null = null;
 let pendingInstall = false;
 let updateDownloaded = false;
 let downloadToken: CancellationToken | null = null;
@@ -78,12 +103,17 @@ function switchToGitlabFeed(): void {
 
 async function checkForUpdatesWithFallback(): Promise<Awaited<ReturnType<typeof autoUpdater.checkForUpdates>>> {
   // Windows updates must follow the version explicitly published on the site.
-  if (process.platform === 'win32') return autoUpdater.checkForUpdates();
+  if (downloadToken || pendingInstall) throw new Error('Update in progress');
+  if (process.platform === 'win32') {
+    const result = await autoUpdater.checkForUpdates();
+    if (result?.isUpdateAvailable && !validRelease(result.updateInfo)) throw new Error('Invalid release metadata');
+    return result;
+  }
   try {
     return await autoUpdater.checkForUpdates();
   } catch (err) {
     if (usingGitlabFallback) throw err;
-    console.error('[updater] primary feed failed, trying gitlab', err);
+    console.error('[updater] primary feed failed, trying gitlab', safeErrorSummary(err));
     switchToGitlabFeed();
     return await autoUpdater.checkForUpdates();
   }
@@ -97,60 +127,67 @@ function isCancelledDownload(err: unknown): boolean {
 }
 
 export function registerArcUpdaterIpc(): void {
-  ipcMain.handle('arc:get-app-version', () => app.getVersion());
+  arcIpc.handle('arc:get-app-version', () => app.getVersion());
 
-  ipcMain.handle('arc:get-release-notes', async (_e, version: unknown) => {
+  arcIpc.handle('arc:get-release-notes', async (_e, version: unknown) => {
     const v = typeof version === 'string' && version.trim() ? version.trim() : app.getVersion();
     return getReleaseNotesForVersion(v);
   });
 
-  ipcMain.handle('arc:list-release-notes', async () => {
+  arcIpc.handle('arc:list-release-notes', async () => {
     const versions = await listReleaseNotes();
     return { versions };
   });
 
-  ipcMain.handle('arc:get-last-seen-release-version', async () => readLastSeenVersion());
+  arcIpc.handle('arc:get-last-seen-release-version', async () => readLastSeenVersion());
 
-  ipcMain.handle('arc:set-last-seen-release-version', async (_e, version: unknown) => {
+  arcIpc.handle('arc:set-last-seen-release-version', async (_e, version: unknown) => {
     if (typeof version !== 'string' || !version.trim()) return { ok: false as const };
     await writeLastSeenVersion(version.trim());
     return { ok: true as const };
   });
 
-  ipcMain.handle('arc:dismiss-update-version', async (_e, version: unknown) => {
+  arcIpc.handle('arc:dismiss-update-version', async (_e, version: unknown) => {
     if (typeof version !== 'string' || !version.trim()) return { ok: false as const };
     await writeDismissedVersion(version.trim());
     return { ok: true as const };
   });
 
-  ipcMain.handle('arc:check-for-updates', async () => {
+  arcIpc.handle('arc:check-for-updates', async () => {
     if (!app.isPackaged) return { ok: false as const, reason: 'dev' as const };
     try {
       const result = await checkForUpdatesWithFallback();
       return { ok: true as const, updateInfo: result?.updateInfo ?? null };
     } catch (err) {
-      console.error('[updater] checkForUpdates failed', err);
+      console.error('[updater] checkForUpdates failed', safeErrorSummary(err));
       recordDiagnosticEvent(app.getPath('userData'), 'update_check_failed', 'error');
       return { ok: false as const, reason: 'error' as const };
     }
   });
 
-  ipcMain.handle('arc:download-update', async () => {
+  arcIpc.handle('arc:download-update', async () => {
     if (!app.isPackaged) return { ok: false as const };
-    downloadToken?.cancel();
+    if (!approvedVersion || downloadToken || pendingInstall) return { ok: false as const };
+    if (process.platform === 'win32' && !hasWindowsPublisher(process.resourcesPath)) {
+      sendToRenderer('arc:update-error', { message: 'Не задан издатель обновления ARC' });
+      return { ok: false as const };
+    }
     updateDownloaded = false;
     pendingInstall = false;
     const token = new CancellationToken();
     downloadToken = token;
     try {
       await autoUpdater.downloadUpdate(token);
+      if (token.cancelled) return { ok: false as const, cancelled: true as const };
+      if (!updateDownloaded) return { ok: false as const };
       return { ok: true as const };
     } catch (err) {
+      updateDownloaded = false;
       if (isCancelledDownload(err)) {
         sendToRenderer('arc:update-download-cancelled', {});
         return { ok: false as const, cancelled: true as const };
       }
-      console.error('[updater] downloadUpdate failed', err);
+      console.error('[updater] downloadUpdate failed', safeErrorSummary(err));
       recordDiagnosticEvent(app.getPath('userData'), 'update_download_failed', 'error');
       return { ok: false as const };
     } finally {
@@ -158,17 +195,25 @@ export function registerArcUpdaterIpc(): void {
     }
   });
 
-  ipcMain.handle('arc:cancel-update-download', () => {
+  arcIpc.handle('arc:cancel-update-download', () => {
     if (!app.isPackaged) return { ok: false as const };
-    downloadToken?.cancel();
+    if (downloadToken) {
+      downloadToken.cancel();
+      updateDownloaded = false;
+    }
     return { ok: true as const };
   });
 
-  ipcMain.handle('arc:quit-and-install', () => {
+  arcIpc.handle('arc:quit-and-install', () => {
     if (!app.isPackaged) return { ok: false as const };
-    if (!updateDownloaded) return { ok: false as const };
+    if (!updateDownloaded || pendingInstall) return { ok: false as const };
     pendingInstall = true;
-    autoUpdater.quitAndInstall(false, true);
+    try {
+      autoUpdater.quitAndInstall(false, true);
+    } catch {
+      pendingInstall = false;
+      return { ok: false as const };
+    }
     return { ok: true as const };
   });
 }
@@ -176,6 +221,8 @@ export function registerArcUpdaterIpc(): void {
 export function initArcUpdater(): void {
   if (!app.isPackaged) return;
 
+  autoUpdater.allowDowngrade = false;
+  autoUpdater.disableWebInstaller = true;
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
   if (process.platform === 'win32') {
@@ -185,11 +232,20 @@ export function initArcUpdater(): void {
   }
 
   autoUpdater.on('update-available', (info) => {
+    if (downloadToken || pendingInstall) return;
+    if (!validRelease(info)) {
+      approvedVersion = null;
+      updateDownloaded = false;
+      sendToRenderer('arc:update-error', { message: 'Invalid release metadata' });
+      return;
+    }
+    if (updateDownloaded && approvedVersion === info.version) return;
+    approvedVersion = info.version;
     updateDownloaded = false;
     pendingInstall = false;
     void (async () => {
       const dismissed = await readDismissedVersion();
-      if (dismissed && dismissed === info.version) return;
+      if (approvedVersion !== info.version || dismissed === info.version) return;
       sendToRenderer('arc:update-available', {
         version: info.version,
         releaseDate: info.releaseDate ?? null
@@ -198,6 +254,9 @@ export function initArcUpdater(): void {
   });
 
   autoUpdater.on('update-not-available', () => {
+    if (downloadToken || pendingInstall) return;
+    approvedVersion = null;
+    updateDownloaded = false;
     sendToRenderer('arc:update-not-available', {});
   });
 
@@ -209,12 +268,10 @@ export function initArcUpdater(): void {
     });
   });
 
-  autoUpdater.on('update-downloaded', () => {
+  autoUpdater.on('update-downloaded', (info) => {
+    if (!downloadToken || downloadToken.cancelled || !approvedVersion || info.version !== approvedVersion) return;
     updateDownloaded = true;
     sendToRenderer('arc:update-downloaded', {});
-    if (pendingInstall) {
-      autoUpdater.quitAndInstall(false, true);
-    }
   });
 
   autoUpdater.on('error', (err) => {
@@ -222,14 +279,15 @@ export function initArcUpdater(): void {
       sendToRenderer('arc:update-download-cancelled', {});
       return;
     }
-    console.error('[updater]', err);
+    pendingInstall = false;
+    console.error('[updater]', safeErrorSummary(err));
     sendToRenderer('arc:update-error', { message: String(err?.message ?? err) });
   });
 
   const delayMs = 4000;
   setTimeout(() => {
     void checkForUpdatesWithFallback().catch((err) => {
-      console.error('[updater] startup check failed', err);
+      console.error('[updater] startup check failed', safeErrorSummary(err));
     });
   }, delayMs);
 }

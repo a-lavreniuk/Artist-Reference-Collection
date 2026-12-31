@@ -1,7 +1,9 @@
+import { trackMediaProcess, stopMediaProcess } from '../mediaProcesses';
+import { verifyModelFile, type FilePin } from '../ai/modelIntegrity';
 import { spawn } from 'child_process';
 import crypto from 'crypto';
 import { createWriteStream } from 'fs';
-import { mkdir, stat, unlink } from 'fs/promises';
+import { mkdir, mkdtemp, rm, stat, unlink } from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { pipeline } from 'stream/promises';
@@ -22,16 +24,21 @@ function ytdlpBinaryName(): string {
   return 'yt-dlp';
 }
 
-function ytdlpDownloadUrl(): string {
-  const base = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download';
-  if (process.platform === 'win32') {
-    return `${base}/yt-dlp.exe`;
+const ytVersion = '2026.12.12';
+const ytPins: Record<string, FilePin> = {
+  "yt-dlp.exe": {
+    "size": 23676803,
+    "sha256": "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6"
+  },
+  "yt-dlp_macos": {
+    "size": 37929376,
+    "sha256": "1f5896e8d8f6a29c97ce1b9831923284cbe852d086a52b9d7286065e5bbed619"
+  },
+  "yt-dlp": {
+    "size": 3080686,
+    "sha256": "64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf"
   }
-  if (process.platform === 'darwin') {
-    return `${base}/yt-dlp_macos`;
-  }
-  return `${base}/yt-dlp`;
-}
+};
 
 function ytdlpCacheDir(): string {
   return path.join(os.homedir(), '.arc', 'bin');
@@ -42,12 +49,13 @@ export function resolveYtdlpExecutable(): string {
   if (typeof fromEnv === 'string' && fromEnv.trim()) {
     return path.resolve(fromEnv.trim());
   }
-  return path.join(ytdlpCacheDir(), ytdlpBinaryName());
+  return path.join(ytdlpCacheDir(), ytVersion, ytdlpBinaryName());
 }
 
 export function isYoutubeUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
+    if (!['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.port) return false;
     const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
     if (host === 'youtu.be' || host.endsWith('.youtu.be')) return true;
     if (!YOUTUBE_HOSTS.has(parsed.hostname.toLowerCase()) && !host.endsWith('.youtube.com')) {
@@ -67,15 +75,17 @@ export function isYoutubeUrl(url: string): boolean {
 
 async function ensureYtdlpExecutable(): Promise<string> {
   const binPath = resolveYtdlpExecutable();
-  try {
-    const info = await stat(binPath);
-    if (info.isFile() && info.size > 0) return binPath;
-  } catch {
-    /* download below */
+  const custom = process.env.YTDLP_BIN || process.env.ARC_YTDLP_PATH;
+  if (custom?.trim()) {
+    if (!(await stat(binPath)).isFile()) throw new Error('Configured yt-dlp is not a file');
+    return binPath;
   }
-
+  const asset = process.platform === 'darwin' ? 'yt-dlp_macos' : ytdlpBinaryName();
+  const pin = ytPins[asset];
+  if (await verifyModelFile(binPath, pin)) return binPath;
   await mkdir(path.dirname(binPath), { recursive: true });
-  const res = await fetch(ytdlpDownloadUrl(), { redirect: 'follow' });
+  const url = 'https://github.com/yt-dlp/yt-dlp/releases/download/' + ytVersion + '/' + asset;
+  const res = await fetch(url, { signal: AbortSignal.timeout(180000) });
   if (!res.ok) {
     throw new Error(`Failed to download yt-dlp: HTTP ${res.status}`);
   }
@@ -83,18 +93,23 @@ async function ensureYtdlpExecutable(): Promise<string> {
     throw new Error('Failed to download yt-dlp: empty response');
   }
 
-  const tmpPath = `${binPath}.download`;
-  await pipeline(res.body as unknown as NodeJS.ReadableStream, createWriteStream(tmpPath));
-  await stat(tmpPath);
-
-  if (process.platform !== 'win32') {
-    const { chmod } = await import('fs/promises');
-    await chmod(tmpPath, 0o755);
+  const tmpPath = binPath + '.' + crypto.randomUUID() + '.download';
+  try {
+    let bytes = 0;
+    await pipeline(res.body as unknown as NodeJS.ReadableStream, async function* (source) {
+      for await (const chunk of source) {
+        bytes += (chunk as Buffer).length;
+        if (bytes > pin.size) throw new Error('Unexpected yt-dlp size');
+        yield chunk as Buffer;
+      }
+    }, createWriteStream(tmpPath, { flags: 'wx', mode: 0o700 }));
+    if (!(await verifyModelFile(tmpPath, pin))) throw new Error('yt-dlp SHA-256 mismatch');
+    const { rename } = await import('fs/promises');
+    await rename(tmpPath, binPath);
+    return binPath;
+  } finally {
+    await unlink(tmpPath).catch(() => {});
   }
-
-  const { rename } = await import('fs/promises');
-  await rename(tmpPath, binPath);
-  return binPath;
 }
 
 function runProcess(
@@ -104,18 +119,20 @@ function runProcess(
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(file, args, { windowsHide: true });
+    trackMediaProcess(child);
+    child.stdin.end();
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => {
-      child.kill('SIGKILL');
+      stopMediaProcess(child);
       reject(new Error('yt-dlp timed out'));
     }, timeoutMs);
 
     child.stdout.on('data', (chunk: Buffer) => {
-      stdout += chunk.toString();
+      stdout = (stdout + chunk.toString()).slice(-16384);
     });
     child.stderr.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString();
+      stderr = (stderr + chunk.toString()).slice(-16384);
     });
     child.on('error', (err) => {
       clearTimeout(timer);
@@ -142,10 +159,16 @@ export async function downloadYoutubeToTempFile(
   }
 
   const ytdlp = await ensureYtdlpExecutable();
-  const tempPath = path.join(os.tmpdir(), `arc-ext-import-${crypto.randomUUID()}.mp4`);
   const ffmpeg = resolveFfmpegExecutable();
+  const jobDir = await mkdtemp(path.join(os.tmpdir(), 'arc-youtube-'));
+  const tempPath = path.join(jobDir, 'video.mp4');
+  const cleanup = async () => {
+    await rm(jobDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
+  };
 
   const args = [
+    '--ignore-config',
+    '--no-progress',
     watchUrl,
     '-f',
     'bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best',
@@ -163,12 +186,11 @@ export async function downloadYoutubeToTempFile(
 
   try {
     await runProcess(ytdlp, args, 15 * 60 * 1000);
+    const info = await stat(tempPath);
+    if (!info.isFile() || !info.size) throw new Error('Empty download');
+    if (info.size > maxBytes) throw new Error('File too large');
   } catch (err) {
-    try {
-      await unlink(tempPath);
-    } catch {
-      /* ignore */
-    }
+    await cleanup();
     const message = err instanceof Error ? err.message : 'YouTube download failed';
     if (/private|sign in|login|members.only/i.test(message)) {
       throw new Error('Video is private or requires sign-in');
@@ -178,20 +200,6 @@ export async function downloadYoutubeToTempFile(
     }
     throw new Error(message);
   }
-
-  const info = await stat(tempPath);
-  if (info.size > maxBytes) {
-    await unlink(tempPath);
-    throw new Error('File too large');
-  }
-
-  const cleanup = async () => {
-    try {
-      await unlink(tempPath);
-    } catch {
-      /* ignore */
-    }
-  };
 
   return { tempPath, cleanup };
 }

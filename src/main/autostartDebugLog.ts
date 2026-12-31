@@ -1,3 +1,4 @@
+import { sanitizeLogText } from './privateLog';
 import fs from 'fs';
 import path from 'path';
 
@@ -29,17 +30,23 @@ export function logAutostartDecision(
   try {
     const filePath = autostartDebugLogPath();
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const safePayload = JSON.stringify(payload, (key, value) => {
+      if (/token|secret|password|authorization|cookie|api[_-]?key|^argv$/i.test(key)) return '[redacted]';
+      return typeof value === 'string' ? sanitizeLogText(value) : value;
+    });
+    const line = new Date().toISOString() + ' stage=' + sanitizeLogText(stage).replace(/[\r\n]/g, ' ') + ' ' + safePayload + '\n';
+    const bytes = Buffer.byteLength(line);
+    if (bytes > MAX_LOG_BYTES) return;
+    let flag = 'wx';
     try {
-      const stat = fs.statSync(filePath);
-      if (stat.size > MAX_LOG_BYTES) fs.unlinkSync(filePath);
-    } catch {
-      // Файла ещё нет.
+      const stat = fs.lstatSync(filePath);
+      if (!stat.isFile() || stat.nlink !== 1) return;
+      if (stat.size + bytes > MAX_LOG_BYTES) fs.unlinkSync(filePath);
+      else flag = 'a';
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return;
     }
-    fs.appendFileSync(
-      filePath,
-      `${new Date().toISOString()} stage=${stage} ${JSON.stringify(payload)}\n`,
-      'utf8'
-    );
+    fs.appendFileSync(filePath, line, { flag });
   } catch {
     // Диагностика не должна ломать запуск.
   }

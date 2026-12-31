@@ -120,6 +120,8 @@ export default function ConfirmTypeToDeleteModal({
                     setMismatchSubmitted(false);
                   }}
                   onKeyDown={(event) => {
+                    if (event.repeat || event.nativeEvent.isComposing) return;
+                    if (event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
                     if (event.key === 'Enter') {
                       event.preventDefault();
                       void handleConfirm();

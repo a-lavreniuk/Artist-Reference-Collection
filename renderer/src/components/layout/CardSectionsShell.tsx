@@ -19,7 +19,7 @@ export function isCardSectionPath(pathname: string): boolean {
   );
 }
 
-function resolveCardSectionTab(pathname: string): MainTabKey | null {
+function resolveCardSectionTab(pathname: string): Exclude<MainTabKey, 'board'> | null {
   if (pathname === '/' || pathname === '') return 'gallery';
   if (pathname.startsWith('/collections')) return 'collections';
   if (pathname.startsWith('/moodboard')) return 'moodboard';
@@ -34,6 +34,7 @@ export default function CardSectionsShell() {
 
   const mediaActive = useMemo<CardSectionMediaState>(
     () => ({
+      board: false,
       gallery: activeTab === 'gallery',
       collections: activeTab === 'collections',
       moodboard: activeTab === 'moodboard'

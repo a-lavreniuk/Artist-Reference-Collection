@@ -1,4 +1,5 @@
-import { app, BrowserWindow, ipcMain, screen } from 'electron';
+import { arcIpc } from './arcIpc';
+import { app, BrowserWindow, screen } from 'electron';
 
 import { getCloseToTrayOnWindowClose } from './appPreferences';
 import { isScreenshotCaptureInFlight } from './screenshotSession';
@@ -236,14 +237,14 @@ export function showMainWindowAfterScreenshot(): void {
 }
 
 export function registerWindowChromeIpc(): void {
-  ipcMain.handle('arc:window-minimize-to-tray', () => {
+  arcIpc.handle('arc:window-minimize-to-tray', () => {
     const win = resolveTargetWindow();
     if (!win) return { ok: false };
     win.hide();
     return { ok: true };
   });
 
-  ipcMain.handle('arc:window-toggle-maximize', () => {
+  arcIpc.handle('arc:window-toggle-maximize', () => {
     const win = resolveTargetWindow();
     if (!win) return { ok: false };
     if (isMainWindowMaximized(win)) {
@@ -255,7 +256,7 @@ export function registerWindowChromeIpc(): void {
     return { ok: true, maximized: isMainWindowMaximized(win) };
   });
 
-  ipcMain.handle('arc:window-close-to-tray', () => {
+  arcIpc.handle('arc:window-close-to-tray', () => {
     const win = resolveTargetWindow();
     if (!win) return { ok: false };
     if (getCloseToTrayOnWindowClose()) {

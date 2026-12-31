@@ -1,3 +1,4 @@
+import { safeErrorSummary } from './privateLog';
 import fs from 'fs';
 import { mkdir, readdir, rename, rm, stat } from 'fs/promises';
 import path from 'path';
@@ -206,7 +207,7 @@ export async function flattenNestedLibrariesInContainer(containerPath: string): 
       try {
         await renameDirWithRetry(job.shellPath, tempShell);
       } catch (err) {
-        console.error('[ARC] flatten: rename shell failed', job.shellPath, err);
+        console.error('[ARC] flatten: rename shell failed', safeErrorSummary(err));
         continue;
       }
       changed = true;
@@ -221,14 +222,14 @@ export async function flattenNestedLibrariesInContainer(containerPath: string): 
           pathMap.set(path.resolve(nested.path), dest);
           pathMap.set(path.resolve(job.shellPath, nested.name), dest);
         } catch (err) {
-          console.error('[ARC] flatten: move nested failed', from, err);
+          console.error('[ARC] flatten: move nested failed', safeErrorSummary(err));
         }
       }
 
       try {
         await rm(tempShell, { recursive: true, force: true });
       } catch (err) {
-        console.error('[ARC] flatten: remove empty shell failed', tempShell, err);
+        console.error('[ARC] flatten: remove empty shell failed', safeErrorSummary(err));
       }
       continue;
     }
@@ -243,7 +244,7 @@ export async function flattenNestedLibrariesInContainer(containerPath: string): 
         pathMap.set(path.resolve(nested.path), dest);
         changed = true;
       } catch (err) {
-        console.error('[ARC] flatten: lift nested failed', nested.path, err);
+        console.error('[ARC] flatten: lift nested failed', safeErrorSummary(err));
       }
     }
   }
@@ -508,7 +509,7 @@ export async function createLibraryInContainer(
     const { ensureLibraryReady } = await import('./storage/libraryStorage');
     await ensureLibraryReady(libPath);
   } catch (err) {
-    console.error('[ARC] ensureLibraryReady for new library:', err);
+    console.error('[ARC] ensureLibraryReady for new library:', safeErrorSummary(err));
   }
 
   void applyLibraryFolderIcon(parentPath);

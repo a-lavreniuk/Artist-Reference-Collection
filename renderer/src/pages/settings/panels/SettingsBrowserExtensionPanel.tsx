@@ -4,6 +4,7 @@ import SettingsSection from '../../../components/settings/SettingsSection';
 import SettingsSeparator from '../../../components/settings/SettingsSeparator';
 import SettingsToggleRow from '../../../components/settings/SettingsToggleRow';
 import { useAppPreferences } from '../../../hooks/useAppPreferences';
+import { credentialAction } from '../../../services/credentialAction';
 import { showAppNotification } from '../../../services/notificationService';
 
 const LABEL_ENABLE = 'Принимать изображения от расширения';
@@ -22,27 +23,24 @@ const HINT_SECRET =
 export default function SettingsBrowserExtensionPanel() {
   const { prefs, ready, update } = useAppPreferences();
   const disabled = !ready;
-  const secret = prefs?.localApiSecret?.trim() ?? '';
   const importEnabled = prefs?.importApiEnabled === true;
 
   const copySecret = useCallback(async () => {
-    if (!secret) return;
-    try {
-      await navigator.clipboard.writeText(secret);
+    if (await credentialAction('extension', 'copy')) {
       showAppNotification({
         message: 'Секрет скопирован',
         variant: 'success',
         autoDismissMs: 2500,
         withSound: false
       });
-    } catch {
-      /* clipboard unavailable */
     }
-  }, [secret]);
+  }, []);
 
-  const regenerateSecret = useCallback(() => {
-    void update({ localApiSecret: '' });
-  }, [update]);
+  const regenerateSecret = useCallback(async () => {
+    if (await credentialAction('extension', 'rotate')) {
+      showAppNotification({ message: 'Секрет обновлён. Скопируйте его в расширение.', variant: 'success' });
+    }
+  }, []);
 
   return (
     <div className="arc-settings-main__scroll">
@@ -68,13 +66,13 @@ export default function SettingsBrowserExtensionPanel() {
                 <p className="text-m arc-settings-desc-block__text">{HINT_SECRET}</p>
                 <p className="text-m arc-settings-desc-block__text">
                   Секрет:{' '}
-                  <span className="text-code-m">{secret ? `${secret.slice(0, 8)}…` : '—'}</span>
+                  <span className="text-code-m">••••••••</span>
                 </p>
                 <div className="btn-group btn-group-ds">
                   <button
                     type="button"
                     className="btn btn-outline btn-ds"
-                    disabled={disabled || !secret}
+                    disabled={disabled}
                     onClick={() => void copySecret()}
                   >
                     <span className="btn-ds__value">Копировать секрет</span>

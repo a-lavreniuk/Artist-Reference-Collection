@@ -63,7 +63,7 @@ export default function BoardColorModal({
             <button type="button" className="btn btn-outline btn-ds btn-s" onClick={requestClose}>
               <span className="btn-ds__value">Отмена</span>
             </button>
-            <button type="button" className="btn btn-brand btn-ds btn-s" onClick={() => onApply(normalized)}>
+            <button type="button" data-modal-default="" className="btn btn-brand btn-ds btn-s" onClick={() => onApply(normalized)}>
               <span className="btn-ds__value">Готово</span>
             </button>
           </footer>

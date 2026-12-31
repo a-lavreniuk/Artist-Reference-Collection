@@ -1,4 +1,5 @@
-import { app, BrowserWindow, globalShortcut, ipcMain } from 'electron';
+import { arcIpc } from './arcIpc';
+import { app, BrowserWindow, globalShortcut } from 'electron';
 
 import { openBugReportForm, readBugReportFormUrl } from './feedback/bugReportLink';
 import { FEEDBACK_ACCELERATOR } from './shared/shortcutAccelerators';
@@ -35,14 +36,14 @@ export function registerFeedbackIpc(): void {
   if (ipcRegistered) return;
   ipcRegistered = true;
 
-  ipcMain.handle('arc:bug-report-open', () => openBugReportForm());
-  ipcMain.handle('arc:bug-report-get-url', () => readBugReportFormUrl());
-  ipcMain.handle('arc:support-diagnostics', async (event) => {
+  arcIpc.handle('arc:bug-report-open', () => openBugReportForm());
+  arcIpc.handle('arc:bug-report-get-url', () => readBugReportFormUrl());
+  arcIpc.handle('arc:support-diagnostics', async (event) => {
     const snapshot = await getDiagnosticSnapshot(app.getPath('userData'));
     diagnosticPreviews.set(event.sender.id, snapshot);
     return snapshot;
   });
-  ipcMain.handle('arc:support-submit', async (_event, input: Omit<SupportRequest, 'diagnostics'> & { includeDiagnostics: boolean }) => {
+  arcIpc.handle('arc:support-submit', async (_event, input: Omit<SupportRequest, 'diagnostics'> & { includeDiagnostics: boolean }) => {
     if (!SUPPORT_POLICY_VERSION) return { ok: false, error: 'unavailable' };
     try {
       const diagnostics = input?.includeDiagnostics === true ? diagnosticPreviews.get(_event.sender.id) : null;

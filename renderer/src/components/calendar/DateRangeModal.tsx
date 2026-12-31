@@ -88,7 +88,7 @@ export default function DateRangeModal({ open, mode, value, onClose, onApply }: 
               </button>
               <button
                 type="button"
-                className="btn btn-brand btn-ds btn-s"
+                data-modal-default="" className="btn btn-brand btn-ds btn-s"
                 disabled={!canApply}
                 onClick={handleApply}
               >

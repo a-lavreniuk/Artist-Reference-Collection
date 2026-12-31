@@ -78,7 +78,6 @@ export type NavbarSearchContextValue = {
   openCreateTagModal: (initialName: string) => void | Promise<void>;
   searchParams: URLSearchParams;
   setSearchParams: ReturnType<typeof import('react-router-dom').useSearchParams>[1];
-  closePanel: () => void;
 };
 
 export type NavbarSearchBarFieldProps = {

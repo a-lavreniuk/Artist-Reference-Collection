@@ -23,7 +23,7 @@ import { openLibraryDb } from '../storage/db';
 import { indexCardRowsFromDb } from '../storage/libraryStorage';
 import type { CardIndexRow, LibraryScope } from '../storage/types';
 import { readLibraryRootSync } from '../libraryRootConfig';
-import { isAllowedStagingAbsPath } from '../media/mediaStagingTokens';
+import { resolveStagingPath } from '../media/mediaStagingTokens';
 
 export type NormalizedCropRect = {
   x: number;
@@ -77,9 +77,9 @@ export function similarQueryDir(): string {
 const ALLOWED_STAGE_IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.webp', '.bmp', '.gif']);
 
 export async function stageSimilarQueryFile(sourceAbsPath: string): Promise<string> {
-  const resolved = path.resolve(sourceAbsPath.trim());
   const libraryRoot = readLibraryRootSync();
-  if (!isAllowedStagingAbsPath(resolved, libraryRoot)) {
+  const resolved = await resolveStagingPath(path.resolve(sourceAbsPath.trim()), libraryRoot);
+  if (!resolved) {
     throw new Error('Файл недоступен для поиска похожих.');
   }
   let fileStat;

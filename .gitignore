@@ -14,3 +14,21 @@ debug-*.log
 .cursor/debug-*.log
 Artist-Reference-Collection/
 .wiki-migrate/
+
+# Local secrets, temporary builds and databases
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sqlite*-shm
+*.sqlite*-wal
+/.tmp-*

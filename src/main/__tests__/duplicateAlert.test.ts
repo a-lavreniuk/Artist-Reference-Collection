@@ -7,6 +7,7 @@ const state = vi.hoisted(() => ({
   send: vi.fn()
 }));
 
+vi.mock('../arcIpc', async () => ({ arcIpc: (await import('electron')).ipcMain }));
 vi.mock('electron', () => ({
   BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: state.send } }] },
   ipcMain: { handle: (name: string, handler: never) => state.handlers.set(name, handler) }

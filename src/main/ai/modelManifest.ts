@@ -1,9 +1,10 @@
+import { modelFiles, verifyModelFile } from './modelIntegrity';
 import { existsSync } from 'fs';
-import { readFile, stat, writeFile } from 'fs/promises';
+import { readFile, writeFile } from 'fs/promises';
 import path from 'path';
 
 import type { ModelCatalogEntry, ModelRole } from './types';
-import { MODEL_ROLES, SIGLIP_FILES } from './types';
+import { MODEL_ROLES } from './types';
 import { catalogFilesDir, modelsRootDir, transformersCacheDir } from './modelManager';
 
 export type ManifestFileEntry = {
@@ -87,26 +88,13 @@ export async function recordInstalledModel(
 ): Promise<void> {
   const manifest = await readModelManifest(userDataPath);
   const files: ManifestFileEntry[] = [];
-
-  if (entry.stack === 'transformers') {
-    const dir = path.join(transformersCacheDir(userDataPath), entry.hfId, entry.hfRevision ?? '');
-    for (const name of Object.keys(SIGLIP_FILES)) {
-      const { size } = await stat(path.join(dir, name));
-      files.push({ name, role: 'weights', bytes: size });
-    }
-  } else {
-    const dir = catalogFilesDir(userDataPath, entry);
-    for (const file of entry.files ?? []) {
-      const filePath = path.join(dir, file.name);
-      if (!existsSync(filePath)) continue;
-      const s = await stat(filePath);
-      files.push({
-        name: file.name,
-        role: file.role,
-        bytes: s.size,
-        sha256: undefined
-      });
-    }
+  const dir = entry.stack === 'transformers'
+    ? path.join(transformersCacheDir(userDataPath), entry.hfId, entry.hfRevision ?? '')
+    : catalogFilesDir(userDataPath, entry);
+  for (const [name, pin] of Object.entries(modelFiles(role))) {
+    if (!(await verifyModelFile(path.join(dir, name), pin))) throw new Error('Проверка SHA-256 не пройдена: ' + name);
+    files.push({ name, role: entry.files?.find(file => file.name === name)?.role ?? 'weights',
+      bytes: pin.size, sha256: pin.sha256 });
   }
 
   manifest[role] = {

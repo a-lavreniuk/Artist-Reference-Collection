@@ -1,3 +1,4 @@
+import { acceptsLocalRequest } from '../localHttpPolicy';
 import http from 'http';
 import type { IncomingMessage, ServerResponse } from 'http';
 
@@ -21,11 +22,6 @@ import { requestHasValidLocalApiToken } from '../localApiAuth';
 import { isLocalHttpRateLimited } from '../localHttpRateLimit';
 
 let server: http.Server | null = null;
-
-function isLocalAddress(req: IncomingMessage): boolean {
-  const addr = req.socket.remoteAddress;
-  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
-}
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
@@ -196,7 +192,9 @@ function buildDeps(): ImportApiHandlerDeps {
 }
 
 async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  if (!isLocalAddress(req)) {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (!acceptsLocalRequest(req, 'import')) {
     sendJson(res, 403, { status: 'error', message: 'Forbidden' });
     return;
   }

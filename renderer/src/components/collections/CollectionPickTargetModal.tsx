@@ -91,7 +91,7 @@ export default function CollectionPickTargetModal({
                     aria-label={searchPlaceholder}
                     onChange={(e) => setQuery(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key !== 'Enter') return;
+                      if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.repeat) return;
                       e.preventDefault();
                       void submit();
                     }}

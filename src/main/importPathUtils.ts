@@ -1,4 +1,4 @@
-import { readdir, stat } from 'fs/promises';
+import { readdir, lstat } from 'fs/promises';
 import path from 'path';
 import { isVideoExt } from './ffmpeg';
 
@@ -19,12 +19,12 @@ export async function classifyDroppedPaths(
 ): Promise<{ files: string[]; directories: string[] }> {
   const files: string[] = [];
   const directories: string[] = [];
-  for (const absPath of absolutePaths) {
-    if (typeof absPath !== 'string' || !absPath.trim()) continue;
+  for (const absPath of new Set(absolutePaths)) {
+    if (typeof absPath !== 'string' || !path.isAbsolute(absPath) || absPath.includes('\0')) continue;
     try {
-      const st = await stat(absPath);
+      const st = await lstat(absPath);
       if (st.isDirectory()) directories.push(absPath);
-      else if (st.isFile()) files.push(absPath);
+      else if (st.isFile() && isImportableMediaAbsPath(absPath)) files.push(absPath);
     } catch {
       /* unreadable path */
     }
@@ -36,9 +36,10 @@ export async function classifyDroppedPaths(
 export async function listImportableFilesInDirectoryRoot(folderPath: string): Promise<string[]> {
   const out: string[] = [];
   try {
+    if (!path.isAbsolute(folderPath) || !(await lstat(folderPath)).isDirectory()) return [];
     const entries = await readdir(folderPath, { withFileTypes: true });
     for (const ent of entries) {
-      if (ent.isDirectory()) continue;
+      if (!ent.isFile()) continue;
       const abs = path.join(folderPath, ent.name);
       if (isImportableMediaAbsPath(abs)) out.push(abs);
     }

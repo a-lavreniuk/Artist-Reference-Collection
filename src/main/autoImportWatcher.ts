@@ -1,9 +1,11 @@
+import { safeErrorSummary } from './privateLog';
+import { arcIpc } from './arcIpc';
 import { randomUUID } from 'node:crypto';
 import { watch, type FSWatcher } from 'node:fs';
 import { lstat, readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
-import { BrowserWindow, ipcMain, shell } from 'electron';
+import { BrowserWindow, shell } from 'electron';
 import { readAppPreferencesSync, resolveAutoImportForLibraryId } from './appPreferences';
 import { isVideoExt } from './ffmpeg';
 import { appendHistory } from './libraryHistory';
@@ -43,6 +45,7 @@ type Session = {
   activeJobId?: string;
   cancelledActiveJobId?: string;
   worker?: Promise<void>;
+  workerRequested?: boolean;
   cleanup: boolean;
   waitingForSpace: boolean;
 };
@@ -103,7 +106,7 @@ function getSession(): Session | undefined {
 
 function background(operation: () => void | Promise<void>): void {
   void Promise.resolve().then(operation).catch((error: unknown) => {
-    console.error('Auto-import:', error);
+    console.error('Auto-import:', safeErrorSummary(error));
   });
 }
 
@@ -556,7 +559,7 @@ function startCleanup(current: Session): void {
         await processSources(current, jobs);
       }
     } catch (error) {
-      console.error('Auto-import cleanup:', error);
+      console.error('Auto-import cleanup:', safeErrorSummary(error));
     } finally {
       current.cleanup = false;
       notifyChanged();
@@ -568,7 +571,13 @@ function startCleanup(current: Session): void {
 }
 
 function startWorker(current: Session): void {
-  if (current.worker || !isCurrent(current) || isMaintenanceLocked()) return;
+  if (!isCurrent(current) || isMaintenanceLocked()) return;
+  // Confirmation can race the previous batch's asynchronous report.
+  if (current.worker) {
+    current.workerRequested = true;
+    return;
+  }
+  current.workerRequested = false;
   const db = sessionDb(current);
   startCleanup(current);
   if (!db.prepare("SELECT 1 FROM auto_import_jobs WHERE state = 'queued' LIMIT 1").get()) return;
@@ -583,11 +592,12 @@ function startWorker(current: Session): void {
     });
     return;
   }
-  const worker = runWorker(current).catch((error: unknown) => console.error('Auto-import worker:', error))
+  const worker = runWorker(current).catch((error: unknown) => console.error('Auto-import worker:', safeErrorSummary(error)))
     .finally(() => {
       if (workersByRoot.get(root) === worker) workersByRoot.delete(root);
       current.worker = undefined;
       notifyChanged();
+      if (current.workerRequested && isCurrent(current)) startWorker(current);
     });
   workersByRoot.set(root, worker);
   current.worker = worker;
@@ -1021,7 +1031,7 @@ export async function applyAutoImportCommandForRoot(root: string, command: AutoI
 export function registerAutoImportIpc(): void {
   if (registered) return;
   registered = true;
-  ipcMain.handle('arc:auto-import-rescan', async () => {
+  arcIpc.handle('arc:auto-import-rescan', async () => {
     const current = getSession();
     if (current && !isMaintenanceLocked()) {
       const ids = listAutoImportFolders(sessionDb(current)).map(({ id }) => id);
@@ -1029,8 +1039,8 @@ export function registerAutoImportIpc(): void {
     }
     return { ok: true as const };
   });
-  ipcMain.handle('arc:auto-import-snapshot', () => getAutoImportSnapshot());
-  ipcMain.handle('arc:auto-import-errors', (_event, query: AutoImportErrorQuery) => {
+  arcIpc.handle('arc:auto-import-snapshot', () => getAutoImportSnapshot());
+  arcIpc.handle('arc:auto-import-errors', (_event, query: AutoImportErrorQuery) => {
     const current = getSession();
     if (!current || query?.libraryId !== current.libraryId || isMaintenanceLocked()) {
       throw new Error('Автоимпорт сейчас недоступен');
@@ -1041,7 +1051,7 @@ export function registerAutoImportIpc(): void {
     }
     return getAutoImportErrorPage(sessionDb(current), query);
   });
-  ipcMain.handle('arc:auto-import-action', async (_event, action: AutoImportAction) => {
+  arcIpc.handle('arc:auto-import-action', async (_event, action: AutoImportAction) => {
     try {
       await handleAction(action);
       return { ok: true as const };

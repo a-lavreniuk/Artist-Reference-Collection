@@ -1,4 +1,4 @@
-import { utilityProcess, type UtilityProcess } from 'electron';
+import { app, utilityProcess, type UtilityProcess } from 'electron';
 import path from 'path';
 import {
   getActiveMediaTab,
@@ -13,6 +13,8 @@ let startPromise: Promise<string> | null = null;
 let lastLibraryRoot: string | null = null;
 let mediaRestartAttempts = 0;
 let mediaIntentionalShutdown = false;
+let restartTimer: ReturnType<typeof setTimeout> | undefined;
+let cancelStart: (() => void) | undefined;
 const MAX_MEDIA_RESTARTS = 5;
 
 function workerScriptPath(): string {
@@ -63,19 +65,33 @@ export async function startArcMediaServer(libraryRoot: string | null): Promise<s
   if (mediaOrigin) return mediaOrigin;
   if (startPromise) return startPromise;
 
+  clearTimeout(restartTimer);
   mediaIntentionalShutdown = false;
   startPromise = new Promise<string>((resolve, reject) => {
-    const proc = utilityProcess.fork(workerScriptPath(), [], {
+    const dev = !app.isPackaged && process.env.NODE_ENV === 'development';
+    const proc = utilityProcess.fork(workerScriptPath(), dev ? ['--arc-dev-media'] : [], {
       serviceName: 'arc-media-server'
     });
     child = proc;
+    const startedAt = Date.now();
 
+    const timeout = setTimeout(() => {
+      if (child !== proc) return;
+      fail(new Error('arc-media-server start timeout'));
+      proc.kill();
+    }, 15000);
     const fail = (err: Error) => {
+      clearTimeout(timeout);
+      cancelStart = undefined;
+      child = null;
       startPromise = null;
       reject(err);
     };
 
+    cancelStart = () => fail(new Error('arc-media-server stopped'));
     proc.on('exit', (code) => {
+      if (child !== proc) return;
+      clearTimeout(timeout);
       const hadReadyOrigin = Boolean(mediaOrigin);
       if (!mediaOrigin) {
         fail(new Error(`arc-media-server exited before ready (${String(code)})`));
@@ -84,32 +100,30 @@ export async function startArcMediaServer(libraryRoot: string | null): Promise<s
       child = null;
       startPromise = null;
       if (mediaIntentionalShutdown || !hadReadyOrigin) return;
+      if (Date.now() - startedAt >= 60_000) mediaRestartAttempts = 0;
       if (mediaRestartAttempts >= MAX_MEDIA_RESTARTS) return;
       mediaRestartAttempts += 1;
-      setTimeout(() => {
-        void startArcMediaServer(lastLibraryRoot);
+      restartTimer = setTimeout(() => {
+        if (!mediaIntentionalShutdown && !child) {
+          void startArcMediaServer(lastLibraryRoot).catch(() => console.error('Media server restart failed'));
+        }
       }, 750);
     });
 
     proc.on('message', (message: { type?: string; origin?: string }) => {
-      if (message?.type === 'ready' && typeof message.origin === 'string') {
+      if (child === proc && message?.type === 'ready' && typeof message.origin === 'string') {
+        clearTimeout(timeout);
+        cancelStart = undefined;
         mediaOrigin = message.origin;
-        mediaRestartAttempts = 0;
         resolve(message.origin);
       }
     });
 
     proc.on('spawn', () => {
+      if (child !== proc) return;
       postToWorker({ type: 'init', libraryRoot });
       syncArcMediaServerActiveTab(getActiveMediaTab());
     });
-
-    global.setTimeout(() => {
-      if (!mediaOrigin) {
-        fail(new Error('arc-media-server start timeout'));
-        proc.kill();
-      }
-    }, 15000);
   });
 
   return startPromise;
@@ -117,10 +131,12 @@ export async function startArcMediaServer(libraryRoot: string | null): Promise<s
 
 export function shutdownArcMediaServer(): void {
   mediaIntentionalShutdown = true;
-  if (child) {
-    child.kill();
-  }
+  mediaRestartAttempts = 0;
+  clearTimeout(restartTimer);
+  const proc = child;
+  cancelStart?.();
   child = null;
+  proc?.kill();
   mediaOrigin = null;
   startPromise = null;
 }

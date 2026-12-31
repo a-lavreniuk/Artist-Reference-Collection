@@ -11,29 +11,65 @@ permissions:
 jobs:
   release:
     runs-on: windows-latest
+    timeout-minutes: 90
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '22'
           cache: npm
 
+      - name: Match release tag to package version
+        run: node -e "if (process.env.GITHUB_REF_NAME !== require('./package.json').version) throw Error('Release version mismatch')"
+
       - name: Install dependencies
         run: npm ci
+
+      - name: Check tracked files for secrets
+        run: npm run check:secrets
+
+      - name: Check renderer types
+        run: npm run typecheck:renderer
+
+      - name: Run tests
+        run: npm test
 
       - name: Stamp release notes build date
         env:
           BUILD_DATE: ${{ github.event.head_commit.timestamp }}
         run: node scripts/stamp-release-notes.mjs
 
-      - name: Build Windows installer
+      - name: Generate icons
+        run: npm run icons
+
+      - name: Compile application
+        run: npm run build
+
+      - name: Build and verify signed Windows installer
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
         run: |
-          npm run icons
-          npm run build
-          npx electron-builder --win --publish never
+          if (-not $env:WIN_CSC_LINK) { throw 'WIN_CSC_LINK is required for public Windows releases' }
+          & .\node_modules\.bin\electron-builder.cmd --win --publish never '-c.forceCodeSigning=true'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/verify-installer.cjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/verify-package.cjs dist-electron/win-unpacked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $installer = Get-Item -Path 'dist-electron/ARC Setup *.exe'
+          if ($installer.Count -ne 1) { throw 'Expected one installer' }
+          foreach ($path in @($installer.FullName, 'dist-electron/win-unpacked/ARC.exe')) {
+            if ((Get-AuthenticodeSignature -FilePath $path).Status -ne 'Valid') {
+              throw "Invalid signature on $path"
+            }
+          }
+          node -e "if (!require('./main/updatePublisher').hasWindowsPublisher('dist-electron/win-unpacked/resources')) throw Error('Missing update publisher')"
 
       - name: Publish to GitHub Release
         env:

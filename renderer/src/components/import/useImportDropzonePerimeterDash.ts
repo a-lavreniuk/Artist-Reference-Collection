@@ -1,5 +1,5 @@
 import { useEffect, type RefObject } from 'react';
-import type { Tween } from 'gsap';
+import type { gsap } from 'gsap';
 
 import { arcMotionTokens } from '../../motion/arcMotionTokens';
 import { ensureGsapSetup } from '../../motion/gsapSetup';
@@ -29,7 +29,7 @@ export function useImportDropzonePerimeterDash(options: {
     if (!dropzone || !borderRect) return undefined;
 
     const gsap = ensureGsapSetup();
-    let tween: Tween | null = null;
+    let tween: gsap.core.Tween | null = null;
 
     const syncAndAnimate = (): void => {
       const { width, height } = dropzone.getBoundingClientRect();

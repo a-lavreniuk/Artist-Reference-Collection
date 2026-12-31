@@ -36,36 +36,11 @@ function isOsFileDrag(dt: DataTransfer): boolean {
   return types.includes('Files') || types.includes('application/x-moz-file');
 }
 
-function fileUriToPath(uri: string): string | null {
-  const line = uri.trim();
-  if (!line || line.startsWith('#')) return null;
-  try {
-    const url = new URL(line);
-    if (url.protocol !== 'file:') return null;
-    let p = decodeURIComponent(url.pathname);
-    if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
-    return p || null;
-  } catch {
-    return null;
-  }
-}
-
-function pathsFromUriList(dt: DataTransfer): string[] {
-  const raw = dt.getData('text/uri-list') || dt.getData('URL') || dt.getData('text/plain') || '';
-  if (!raw.trim()) return [];
-  const paths: string[] = [];
-  for (const line of raw.split(/\r?\n/)) {
-    const p = fileUriToPath(line);
-    if (p) paths.push(p);
-  }
-  return paths;
-}
-
-export function pathsFromFileList(files: FileList | null | undefined): string[] {
+export function pathsFromFileList(files: FileList | File[] | null | undefined): string[] {
   if (!files || typeof files.length !== 'number') return [];
   const paths: string[] = [];
   for (let i = 0; i < files.length; i++) {
-    const file = files.item(i);
+    const file = Array.isArray(files) ? files[i] : files.item(i);
     if (!file) continue;
     const p = webUtils.getPathForFile(file);
     if (typeof p === 'string' && p.trim()) paths.push(p);
@@ -76,9 +51,8 @@ export function pathsFromFileList(files: FileList | null | undefined): string[] 
 export function pathsFromDroppedDataTransfer(dt: DataTransfer | null | undefined): string[] {
   if (!dt) return [];
   try {
-    const paths = pathsFromFileList(dt.files);
-    if (paths.length) return paths;
-    return pathsFromUriList(dt);
+    // Only OS-backed File objects establish provenance; plain text is not a file drop.
+    return pathsFromFileList(dt.files);
   } catch {
     return [];
   }

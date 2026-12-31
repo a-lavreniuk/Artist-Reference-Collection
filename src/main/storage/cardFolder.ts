@@ -1,7 +1,7 @@
-import { copyFile, mkdir, readFile, rename, rm } from 'fs/promises';
+import { copyFile, constants, lstat, readFile, rename, rm } from 'fs/promises';
 import path from 'path';
 import type { CardJsonV1 } from './types';
-import { atomicWriteJsonFile } from './atomicWrite';
+import { atomicWriteJsonFile, ensureLibraryDirectory } from './atomicWrite';
 
 export const CARDS_DIR = 'cards';
 export const CARD_JSON_FILENAME = 'card.json';
@@ -13,7 +13,7 @@ const MAX_CARD_ID_LENGTH = 128;
 export function isPlainCardId(cardId: string): boolean {
   if (typeof cardId !== 'string') return false;
   if (cardId.length === 0 || cardId.length > MAX_CARD_ID_LENGTH) return false;
-  if (cardId === '.' || cardId === '..') return false;
+  if (/[. ]$/.test(cardId) || /^(?:con|nul|prn|aux|com[1-9]|lpt[1-9])(?:\.|$)/i.test(cardId)) return false;
   if (/[\\/\0:]/.test(cardId)) return false;
   return true;
 }
@@ -95,13 +95,13 @@ export function cardTempAbs(libraryRoot: string, cardId: string, fileName: strin
 
 export async function ensureCardDir(libraryRoot: string, cardId: string): Promise<string> {
   const dir = cardDirAbs(libraryRoot, cardId);
-  await mkdir(dir, { recursive: true });
+  await ensureLibraryDirectory(libraryRoot, dir);
   return dir;
 }
 
 export async function ensureCardMetaDir(libraryRoot: string, cardId: string): Promise<string> {
   const dir = cardMetaDirAbs(libraryRoot, cardId);
-  await mkdir(dir, { recursive: true });
+  await ensureLibraryDirectory(libraryRoot, dir);
   return dir;
 }
 
@@ -113,8 +113,9 @@ export async function copyOriginalToCard(
 ): Promise<{ originalAbs: string; originalRel: string }> {
   const dir = await ensureCardDir(libraryRoot, cardId);
   const e = ext.startsWith('.') ? ext : `.${ext}`;
+  if (!/^\.[a-z0-9]+$/i.test(e)) throw Error('Invalid media extension');
   const originalAbs = path.join(dir, `original${e}`);
-  await copyFile(sourceAbs, originalAbs);
+  await copyFile(sourceAbs, originalAbs, constants.COPYFILE_EXCL);
   const originalRel = originalRelPath(cardId, e);
   return { originalAbs, originalRel };
 }
@@ -127,6 +128,7 @@ export async function moveOriginalToCard(
 ): Promise<{ originalAbs: string; originalRel: string }> {
   const dir = await ensureCardDir(libraryRoot, cardId);
   const e = ext.startsWith('.') ? ext : `.${ext}`;
+  if (!/^\.[a-z0-9]+$/i.test(e)) throw Error('Invalid media extension');
   const originalAbs = path.join(dir, `original${e}`);
   await rename(sourceAbs, originalAbs);
   const originalRel = originalRelPath(cardId, e);
@@ -138,12 +140,28 @@ export async function writeCardJson(libraryRoot: string, card: CardJsonV1): Prom
     card.automaticTagIds = card.automaticTagIds.filter(id => card.tagIds.includes(id));
     if (!card.automaticTagIds.length) delete card.automaticTagIds;
   }
-  await atomicWriteJsonFile(cardJsonAbs(libraryRoot, card.id), card);
+  await atomicWriteJsonFile(libraryRoot, cardJsonAbs(libraryRoot, card.id), card);
+}
+
+async function isCardDirectory(root: string, dir: string): Promise<boolean> {
+  let current = root;
+  for (const part of path.relative(root, dir).split(path.sep)) {
+    current = path.join(current, part);
+    try {
+      const stat = await lstat(current);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) throw Error('Invalid card directory');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw error;
+    }
+  }
+  return true;
 }
 
 export async function readCardJson(libraryRoot: string, cardId: string): Promise<CardJsonV1 | null> {
   const tryRead = async (abs: string): Promise<CardJsonV1 | null> => {
     try {
+      if (!await isCardDirectory(libraryRoot, path.dirname(abs)) || !(await lstat(abs)).isFile()) return null;
       const raw = await readFile(abs, 'utf8');
       return JSON.parse(raw) as CardJsonV1;
     } catch {
@@ -155,6 +173,7 @@ export async function readCardJson(libraryRoot: string, cardId: string): Promise
 
 export async function deleteCardFolder(libraryRoot: string, cardId: string): Promise<void> {
   const dir = cardDirAbs(libraryRoot, cardId);
+  if (!await isCardDirectory(libraryRoot, dir)) return;
   await rm(dir, { recursive: true, force: true });
 }
 

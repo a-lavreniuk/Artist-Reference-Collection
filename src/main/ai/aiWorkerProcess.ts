@@ -8,7 +8,9 @@ import path from 'path';
 import type { AiResourceSettings, ModelRole, WorkerRequest, WorkerResponse } from './types';
 import { MODEL_CATALOG } from './types';
 import { createSiglipEncoders } from './siglip2';
-import { createHfDownloadProgressAggregator } from './hfDownloadProgress';
+import { cancelGgufDownload, downloadCheckedFile, pauseGgufDownload, resumeGgufDownload } from './downloadGguf';
+import { modelFiles, verifyModelFile } from './modelIntegrity';
+import { E5_FILES } from './tagEncoderPins';
 
 type EmbedFn = (input: string) => Promise<number[]>;
 
@@ -19,7 +21,6 @@ let embedImage: EmbedFn | null = null;
 let embedText: EmbedFn | null = null;
 let downloadAborted = false;
 let downloadPaused = false;
-const SIGLIP_ESTIMATED_BYTES = MODEL_CATALOG['search-siglip2'].sizeMb * 1024 * 1024;
 
 function post(msg: WorkerResponse): void {
   process.parentPort?.postMessage(msg);
@@ -32,42 +33,33 @@ async function loadSiglipEmbedders(
   options: { allowRemote: boolean }
 ): Promise<{ modelId: string; embedImage: EmbedFn; embedText: EmbedFn }> {
   const entry = MODEL_CATALOG[role];
-  const transformers = await import('@xenova/transformers');
+  const transformers = await import('@huggingface/transformers');
   const { env } = transformers;
 
   env.cacheDir = path.join(modelsDir, 'transformers');
   env.allowLocalModels = true;
-  env.allowRemoteModels = options.allowRemote;
+  env.allowRemoteModels = false;
   env.useBrowserCache = false;
-
-  const siglipProgress = createHfDownloadProgressAggregator(SIGLIP_ESTIMATED_BYTES);
-  const progressCallback = (progress: {
-    status?: string;
-    file?: string;
-    name?: string;
-    progress?: number;
-    loaded?: number;
-    total?: number;
-  }) => {
-    if (!options.allowRemote || downloadAborted || downloadPaused) return;
-    const result = siglipProgress.ingest(progress);
-    post({
-      type: 'download-progress',
-      role,
-      percent: result.percent,
-      bytesReceived: result.bytesReceived,
-      bytesTotal: result.bytesTotal
-    });
-  };
-
-  const localOnly = !options.allowRemote;
-  const modelOptions = {
-    revision: entry.hfRevision,
-    quantized: true as const,
-    ...(localOnly ? { local_files_only: true as const } : { progress_callback: progressCallback })
-  };
-
-  const encoders = await createSiglipEncoders(hfId, modelOptions);
+  const dir = path.join(modelsDir, 'transformers', hfId, entry.hfRevision ?? '');
+  const files = Object.entries(modelFiles(role));
+  const bytesTotal = files.reduce((total, [, file]) => total + file.size, 0);
+  let completed = 0;
+  for (const [name, pin] of files) {
+    if (options.allowRemote) {
+      if (downloadAborted) throw new Error('Загрузка отменена');
+      await downloadCheckedFile(dir, hfId, name, entry.hfRevision, pin, info => {
+        if (downloadPaused || downloadAborted) return;
+        const bytesReceived = completed + (info.bytesReceived ?? 0);
+        post({ type: 'download-progress', role, bytesReceived, bytesTotal,
+          percent: Math.min(99, Math.round(100 * bytesReceived / bytesTotal)) });
+      });
+    }
+    if (!(await verifyModelFile(path.join(dir, name), pin))) throw new Error('Ошибка проверки модели: ' + name);
+    completed += pin.size;
+  }
+  const encoders = await createSiglipEncoders(hfId, {
+    cache_dir: env.cacheDir, revision: entry.hfRevision, dtype: 'q8', local_files_only: true
+  });
   if (options.allowRemote) {
     post({ type: 'download-progress', role, percent: 100 });
   }
@@ -186,11 +178,17 @@ async function handleTestModel(req: Extract<WorkerRequest, { type: 'test-model' 
 }
 
 async function loadTagEncoder(modelsDir: string): Promise<EmbedFn> {
-  const { env, pipeline } = await import('@xenova/transformers');
-  env.allowRemoteModels = true;
+  const { env, pipeline } = await import('@huggingface/transformers');
+  env.allowRemoteModels = false;
+  for (const file of E5_FILES) {
+    const target = path.join(modelsDir, 'transformers', 'Xenova', 'multilingual-e5-small', file.name);
+    if (!(await verifyModelFile(target, { size: file.size, sha256: file.hash }))) {
+      throw new Error('Ошибка проверки E5: ' + file.name);
+    }
+  }
   const encoder = await pipeline('feature-extraction', 'Xenova/multilingual-e5-small', {
     cache_dir: path.join(modelsDir, 'transformers'),
-    quantized: true
+    dtype: 'q8', local_files_only: true
   });
   return async (text) => {
     const tensor = await encoder('query: ' + text.trim(), { pooling: 'mean', normalize: true });
@@ -230,13 +228,16 @@ process.parentPort?.on('message', (event: { data: WorkerRequest }) => {
           await handleTestModel(msg);
           break;
         case 'cancel-download':
+          cancelGgufDownload();
           downloadAborted = true;
           downloadPaused = false;
           break;
         case 'pause-download':
+          pauseGgufDownload();
           downloadPaused = true;
           break;
         case 'resume-download':
+          resumeGgufDownload();
           downloadPaused = false;
           break;
         case 'unload':

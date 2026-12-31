@@ -6,6 +6,7 @@ import SettingsSeparator from '../../../components/settings/SettingsSeparator';
 import SettingsToggleRow from '../../../components/settings/SettingsToggleRow';
 import { useAppPreferences } from '../../../hooks/useAppPreferences';
 import type { AppPreferencesV1 } from '../../../services/appPreferences';
+import { credentialAction } from '../../../services/credentialAction';
 import { showAppNotification } from '../../../services/notificationService';
 import {
   defaultMcpToolsEnabled,
@@ -54,33 +55,15 @@ export default function SettingsMcpServerPanel() {
     []
   );
 
-  const copyMcpPackage = useCallback(() => {
-    const getPackage = window.arc?.getMcpSetupPackage;
-    if (!getPackage) return;
-    void getPackage()
-      .then(async (result) => {
-        if (!result?.ok || !result.text) return false;
-        await navigator.clipboard.writeText(result.text);
-        return true;
-      })
-      .then((ok) => {
-        if (ok) {
-          showAppNotification({
-            message: COPY_SUCCESS_MESSAGE,
-            variant: 'success'
-          });
-        }
-      })
-      .catch(() => {
-        /* clipboard / IPC unavailable */
-      });
+  const copyMcpPackage = useCallback(async () => {
+    if (await credentialAction('mcp', 'copy')) {
+      showAppNotification({ message: COPY_SUCCESS_MESSAGE, variant: 'success' });
+    }
   }, []);
 
-  const regenerateSecret = useCallback(() => {
-    void update({ mcpApiSecret: '' }).then(() => {
-      setRotatedHint(true);
-    });
-  }, [update]);
+  const regenerateSecret = useCallback(async () => {
+    if (await credentialAction('mcp', 'rotate')) setRotatedHint(true);
+  }, []);
 
   const setToolEnabled = (toolId: McpToolId, pressed: boolean) => {
     void update({

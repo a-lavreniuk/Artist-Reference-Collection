@@ -75,6 +75,11 @@
       }
     }
   },
+  "tokenRequired": { "message": "A valid ARC token is required" },
+  "tokenHelp": { "message": "Copy the token from Browser extension in ARC settings." },
+  "tokenPlaceholder": { "message": "Paste token" },
+  "saveToken": { "message": "Save token" },
+  "queueHelp": { "message": "Queued files will be sent to your library when ARC runs with import enabled." },
   "popupOfflineQueueEmpty": {
     "message": "Queue is empty."
   },

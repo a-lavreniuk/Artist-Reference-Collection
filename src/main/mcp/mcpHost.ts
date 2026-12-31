@@ -1,3 +1,5 @@
+import { getEnabledMcpToolIds } from './mcpToolAccess';
+import { acceptsLocalRequest } from '../localHttpPolicy';
 import { randomUUID } from 'crypto';
 
 import http from 'http';
@@ -47,16 +49,6 @@ type McpSession = {
 let httpServer: http.Server | null = null;
 
 const sessions = new Map<string, McpSession>();
-
-
-
-function isLocalAddress(req: IncomingMessage): boolean {
-
-  const addr = req.socket.remoteAddress;
-
-  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
-
-}
 
 
 
@@ -248,7 +240,9 @@ async function createMcpSession(): Promise<McpSession> {
 
 async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
 
-  if (!isLocalAddress(req)) {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (!acceptsLocalRequest(req, 'mcp')) {
 
     sendJson(res, 403, { status: 'error', message: 'Forbidden' });
 
@@ -314,6 +308,20 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     if (method === 'POST') {
 
       const parsedBody = await readJsonBody(req, MAX_MCP_BODY_BYTES);
+      const current = readAppPreferencesSync();
+      if (!current.mcpServerEnabled || current.mcpApiSecret?.trim() !== secret) {
+        sendMcpClientError(res, 403, 'MCP access changed');
+        return;
+      }
+      if (Array.isArray(parsedBody)) {
+        sendMcpClientError(res, 400, 'Expected one MCP message');
+        return;
+      }
+      const message = parsedBody as { method?: unknown; params?: { name?: unknown } } | null;
+      if (message?.method === 'tools/call' && !getEnabledMcpToolIds().some(id => id === message.params?.name)) {
+        sendMcpClientError(res, 403, 'MCP tool unavailable');
+        return;
+      }
 
       if (sessionId) {
 
@@ -335,9 +343,16 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
 
 
 
+      if (message?.method !== 'initialize') {
+        sendMcpClientError(res, 400, 'Initialize a session first');
+        return;
+      }
       const session = await createMcpSession();
-
-      await session.transport.handleRequest(req, res, parsedBody);
+      try {
+        await session.transport.handleRequest(req, res, parsedBody);
+      } finally {
+        if (!session.transport.sessionId) await session.server.close();
+      }
 
       return;
 
@@ -377,6 +392,10 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
 
   } catch (err) {
 
+    if (err instanceof SyntaxError) {
+      sendMcpClientError(res, 400, 'Invalid JSON');
+      return;
+    }
     if (err instanceof Error && err.message === 'BODY_TOO_LARGE') {
 
       sendJson(res, 413, { status: 'error', message: 'Request body too large' });

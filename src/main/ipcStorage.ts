@@ -1,5 +1,7 @@
+import { safeErrorSummary } from './privateLog';
+import { arcIpc } from './arcIpc';
 import { MAX_LIST_CARDS_SYNC_LIMIT, sanitizeListCardsParams } from './storage/listCardsParams';
-import { BrowserWindow, clipboard, ipcMain, nativeImage } from 'electron';
+import { BrowserWindow, clipboard, ClipboardItem, nativeImage } from 'electron';
 import path from 'path';
 import { readdir, stat, unlink } from 'fs/promises';
 import {
@@ -60,7 +62,6 @@ import {
   undoMergeTagsInStorage,
   deleteTagsInStorage,
   undoDeleteTagsInStorage,
-  rebuildIndexFromCardJson,
   rowToCardRecord,
   saveMoodboardData,
   saveSystemData,
@@ -387,7 +388,7 @@ export function registerStorageIpc(
     }
   });
 
-  ipcMain.handle('arc:storage-ensure-ready', async () => {
+  arcIpc.handle('arc:storage-ensure-ready', async () => {
     const root = await readLibraryRoot();
     if (!root) return { ok: false as const, error: 'Библиотека не выбрана' };
     await ensureLibraryReady(root);
@@ -401,11 +402,11 @@ export function registerStorageIpc(
     return { ok: true as const };
   });
 
-  ipcMain.on('arc:import-files-abort', () => {
+  arcIpc.on('arc:import-files-abort', () => {
     activeImportAbort?.abort();
   });
 
-  ipcMain.handle('arc:import-files', async (_e, absolutePaths: unknown) => {
+  arcIpc.handle('arc:import-files', async (_e, absolutePaths: unknown) => {
     assertNotMaintenance();
     if (!Array.isArray(absolutePaths) || !absolutePaths.every((x) => typeof x === 'string')) {
       throw new Error('Неверный список файлов');
@@ -454,13 +455,13 @@ export function registerStorageIpc(
     }
   });
 
-  ipcMain.on('arc:import-queue-idle', () => {
+  arcIpc.on('arc:import-queue-idle', () => {
     void import('./importIndexingDefer').then(({ scheduleDeferredImportIndexingAfterQueueIdle }) => {
       scheduleDeferredImportIndexingAfterQueueIdle();
     });
   });
 
-  ipcMain.handle('arc:storage-list-cards', async (_e, params: unknown) => {
+  arcIpc.handle('arc:storage-list-cards', async (_e, params: unknown) => {
     beginNavigationEpoch();
     enterListCardsHandler();
     try {
@@ -469,7 +470,7 @@ export function registerStorageIpc(
       if (!root || !isLibraryRootReady(root)) return [];
       return queryListCards(root, p);
     } catch (err) {
-      console.error('[ARC] storage-list-cards', err instanceof Error ? err.message : err);
+      console.error('[ARC] storage-list-cards', safeErrorSummary(err));
       return [];
     } finally {
       exitListCardsHandler();
@@ -477,7 +478,7 @@ export function registerStorageIpc(
     }
   });
 
-  ipcMain.handle('arc:storage-list-card-ids', async (_e, params: unknown) => {
+  arcIpc.handle('arc:storage-list-card-ids', async (_e, params: unknown) => {
     beginNavigationEpoch();
     enterListCardsHandler();
     try {
@@ -487,7 +488,7 @@ export function registerStorageIpc(
       if (!root || !isLibraryRootReady(root)) return [];
       return queryListCardIds(root, p, aroundCardId, radius);
     } catch (err) {
-      console.error('[ARC] storage-list-card-ids', err instanceof Error ? err.message : err);
+      console.error('[ARC] storage-list-card-ids', safeErrorSummary(err));
       return [];
     } finally {
       exitListCardsHandler();
@@ -495,7 +496,7 @@ export function registerStorageIpc(
     }
   });
 
-  ipcMain.on('arc:storage-list-cards-sync', (event, params: unknown) => {
+  arcIpc.on('arc:storage-list-cards-sync', (event, params: unknown) => {
     enterListCardsHandler();
     try {
       const p = sanitizeListCardsParams(params);
@@ -506,14 +507,14 @@ export function registerStorageIpc(
       }
       event.returnValue = queryListCards(root, p);
     } catch (err) {
-      console.error('[ARC] storage-list-cards-sync', err instanceof Error ? err.message : err);
+      console.error('[ARC] storage-list-cards-sync', safeErrorSummary(err));
       event.returnValue = [];
     } finally {
       exitListCardsHandler();
     }
   });
 
-  ipcMain.handle('arc:storage-get-card', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:storage-get-card', async (_e, payload: unknown) => {
     const root = await readLibraryRoot();
     const scoped = typeof payload === 'string' ? { cardId: payload } : parseCardScopedPayload(payload);
     if (!root || !scoped.cardId) return null;
@@ -541,7 +542,7 @@ export function registerStorageIpc(
     return enrichCardFromJson(base, cardJson);
   });
 
-  ipcMain.handle('arc:storage-ensure-card-media-meta', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:storage-ensure-card-media-meta', async (_e, payload: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     const scoped = typeof payload === 'string' ? { cardId: payload } : parseCardScopedPayload(payload);
@@ -565,7 +566,7 @@ export function registerStorageIpc(
     return enrichCardFromJson(base, cardJson);
   });
 
-  ipcMain.handle('arc:set-video-preview-frame', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:set-video-preview-frame', async (_e, payload: unknown) => {
     const root = await readLibraryRoot();
     if (!root) throw new Error('Библиотека не открыта');
     const p = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
@@ -579,7 +580,7 @@ export function registerStorageIpc(
     return enrichCardFromJson(base, cardJson);
   });
 
-  ipcMain.handle('arc:save-video-frame-to-card-folder', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:save-video-frame-to-card-folder', async (_e, payload: unknown) => {
     const root = await readLibraryRoot();
     if (!root) throw new Error('Библиотека не открыта');
     const p = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
@@ -590,7 +591,7 @@ export function registerStorageIpc(
     return saveVideoFrameToCardFolder(root, cardId, frameMs);
   });
 
-  ipcMain.handle('arc:copy-video-frame-to-clipboard', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:copy-video-frame-to-clipboard', async (_e, payload: unknown) => {
     const root = await readLibraryRoot();
     if (!root) throw new Error('Библиотека не открыта');
     const p = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
@@ -598,15 +599,16 @@ export function registerStorageIpc(
     const frameMs = typeof p.frameMs === 'number' && Number.isFinite(p.frameMs) ? p.frameMs : NaN;
     if (!cardId || !Number.isFinite(frameMs)) throw new Error('Некорректные параметры');
     await ensureLibraryReady(root);
-    await copyVideoFrameToClipboard(root, cardId, frameMs, (imagePath) => {
+    await copyVideoFrameToClipboard(root, cardId, frameMs, async (imagePath) => {
       const image = nativeImage.createFromPath(imagePath);
-      if (!image.isEmpty()) clipboard.writeImage(image);
-      else throw new Error('Не удалось создать изображение кадра');
+      if (image.isEmpty()) throw new Error('Не удалось создать изображение кадра');
+      const png = new Blob([new Uint8Array(image.toPNG())], { type: 'image/png' });
+      await clipboard.write([new ClipboardItem({ 'image/png': png })]);
     });
     return { ok: true as const };
   });
 
-  ipcMain.handle('arc:storage-get-card-display-palette', async (_e, cardId: unknown) => {
+  arcIpc.handle('arc:storage-get-card-display-palette', async (_e, cardId: unknown) => {
     const root = await readLibraryRoot();
     if (!root || typeof cardId !== 'string') return [];
     await ensureLibraryReady(root);
@@ -615,7 +617,7 @@ export function registerStorageIpc(
     return getCardDisplayPaletteRows(root, row);
   });
 
-  ipcMain.handle('arc:storage-change-card-membership', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:storage-change-card-membership', async (_e, payload: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root) throw new Error('Библиотека не выбрана');
@@ -631,7 +633,7 @@ export function registerStorageIpc(
     return changeCardMembership(root, { kind, cardIds, id, selected });
   });
 
-  ipcMain.handle('arc:storage-update-card', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:storage-update-card', async (_e, payload: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root) throw new Error('Библиотека не выбрана');
@@ -661,7 +663,7 @@ export function registerStorageIpc(
     }, p.patch.automaticTags === true ? 'automatic' : 'manual');
   });
 
-  ipcMain.handle('arc:storage-wipe-custom-field', async (_e, fieldId: unknown) => {
+  arcIpc.handle('arc:storage-wipe-custom-field', async (_e, fieldId: unknown) => {
     assertNotMaintenance();
     if (typeof fieldId !== 'string' || !fieldId.trim()) throw new Error('Неверные данные');
     const root = await readLibraryRoot();
@@ -669,7 +671,7 @@ export function registerStorageIpc(
     await wipeCustomFieldFromLibrary(root, fieldId.trim());
   });
 
-  ipcMain.handle('arc:storage-get-library-settings', async () => {
+  arcIpc.handle('arc:storage-get-library-settings', async () => {
     const root = await readLibraryRoot();
     if (!root) return null;
     await ensureLibraryReady(root);
@@ -679,7 +681,7 @@ export function registerStorageIpc(
     };
   });
 
-  ipcMain.handle('arc:storage-patch-library-settings', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:storage-patch-library-settings', async (_e, payload: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root) throw new Error('Библиотека не выбрана');
@@ -702,7 +704,7 @@ export function registerStorageIpc(
     };
   });
 
-  ipcMain.handle('arc:storage-insert-cards-metadata', async (_e, cards: unknown) => {
+  arcIpc.handle('arc:storage-insert-cards-metadata', async (_e, cards: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root) throw new Error('Библиотека не выбрана');
@@ -710,7 +712,7 @@ export function registerStorageIpc(
     await insertCardMetadata(root, cards as Parameters<typeof insertCardMetadata>[1]);
   });
 
-  ipcMain.handle('arc:storage-soft-delete-cards', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:storage-soft-delete-cards', async (_e, payload: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root || !Array.isArray(payload)) throw new Error('Не удалось определить библиотеку');
@@ -730,7 +732,7 @@ export function registerStorageIpc(
     });
   });
 
-  ipcMain.handle('arc:storage-soft-delete-card', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:storage-soft-delete-card', async (_e, payload: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     const scoped = typeof payload === 'string' ? { cardId: payload } : parseCardScopedPayload(payload);
@@ -742,7 +744,7 @@ export function registerStorageIpc(
     });
   });
 
-  ipcMain.handle('arc:storage-restore-card', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:storage-restore-card', async (_e, payload: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     const scoped = typeof payload === 'string' ? { cardId: payload } : parseCardScopedPayload(payload);
@@ -760,7 +762,7 @@ export function registerStorageIpc(
     });
   });
 
-  ipcMain.handle('arc:storage-permanent-delete-card', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:storage-permanent-delete-card', async (_e, payload: unknown) => {
     assertNotMaintenance();
     const scoped = parseCardScopedPayload(payload);
     const cardId = scoped.cardId;
@@ -784,7 +786,7 @@ export function registerStorageIpc(
     }
   });
 
-  ipcMain.handle('arc:storage-empty-trash', async (_e, confirmToken: unknown) => {
+  arcIpc.handle('arc:storage-empty-trash', async (_e, confirmToken: unknown) => {
     assertNotMaintenance();
     if (!consumeDestructiveConfirm(confirmToken, 'empty-trash')) {
       throw new Error('Нужно подтверждение очистки корзины');
@@ -804,7 +806,7 @@ export function registerStorageIpc(
     return n;
   });
 
-  ipcMain.handle('arc:purge-expired-trash', async () => {
+  arcIpc.handle('arc:purge-expired-trash', async () => {
     try {
       assertNotMaintenance();
     } catch {
@@ -829,7 +831,7 @@ export function registerStorageIpc(
     return { deleted: n };
   });
 
-  ipcMain.handle('arc:storage-gallery-filter-stats', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:storage-gallery-filter-stats', async (_e, payload: unknown) => {
     await yieldForNavigationIpc();
     const root = await readLibraryRoot();
     if (!root) return null;
@@ -868,14 +870,14 @@ export function registerStorageIpc(
     }
   });
 
-  ipcMain.handle('arc:storage-list-filter-presets', async () => {
+  arcIpc.handle('arc:storage-list-filter-presets', async () => {
     const root = await readLibraryRoot();
     if (!root) return [];
     await ensureLibraryReady(root);
     return listFilterPresets(root);
   });
 
-  ipcMain.handle('arc:storage-upsert-filter-preset', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:storage-upsert-filter-preset', async (_e, payload: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root) throw new Error('Библиотека не выбрана');
@@ -883,14 +885,14 @@ export function registerStorageIpc(
     upsertFilterPreset(root, p.id, p.name, p.payload as import('./storage/galleryFilters').GalleryFilterPresetPayload);
   });
 
-  ipcMain.handle('arc:storage-delete-filter-preset', async (_e, id: unknown) => {
+  arcIpc.handle('arc:storage-delete-filter-preset', async (_e, id: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root || typeof id !== 'string') return;
     deleteFilterPreset(root, id);
   });
 
-  ipcMain.handle('arc:storage-rename-filter-preset', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:storage-rename-filter-preset', async (_e, payload: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root) return;
@@ -899,7 +901,7 @@ export function registerStorageIpc(
     renameFilterPreset(root, p.id, p.name);
   });
 
-  ipcMain.handle('arc:storage-backfill-duration', async () => {
+  arcIpc.handle('arc:storage-backfill-duration', async () => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root) return { updated: 0, failed: 0 };
@@ -907,7 +909,7 @@ export function registerStorageIpc(
     return backfillVideoDurationMs(root);
   });
 
-  ipcMain.handle('arc:storage-count-cards', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:storage-count-cards', async (_e, payload: unknown) => {
     const root = await readLibraryRoot();
     if (!root) return 0;
     await ensureLibraryReady(root);
@@ -924,7 +926,7 @@ export function registerStorageIpc(
     return countCards(root, f, scope);
   });
 
-  ipcMain.handle('arc:storage-count-cards-with-tag-ids', async (_e, tagIds: unknown) => {
+  arcIpc.handle('arc:storage-count-cards-with-tag-ids', async (_e, tagIds: unknown) => {
     const root = await readLibraryRoot();
     if (!root) return 0;
     if (!Array.isArray(tagIds) || !tagIds.every((x) => typeof x === 'string')) return 0;
@@ -932,7 +934,7 @@ export function registerStorageIpc(
     return countCardsWithAnyTagIds(root, tagIds as string[]);
   });
 
-  ipcMain.handle('arc:storage-list-categories', async () => {
+  arcIpc.handle('arc:storage-list-categories', async () => {
     const root = await readLibraryRoot();
     if (!root) return [];
     await ensureLibraryReady(root);
@@ -941,14 +943,14 @@ export function registerStorageIpc(
     return listCategoriesWithVisibility(activeId);
   });
 
-  ipcMain.handle('arc:storage-upsert-category', async (_e, cat: unknown) => {
+  arcIpc.handle('arc:storage-upsert-category', async (_e, cat: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root) throw new Error('Библиотека не выбрана');
     upsertCategory(root, cat as CategoryRow);
   });
 
-  ipcMain.handle(
+  arcIpc.handle(
     'arc:storage-preview-category-visibility-change',
     async (
       _e,
@@ -979,7 +981,7 @@ export function registerStorageIpc(
     }
   );
 
-  ipcMain.handle(
+  arcIpc.handle(
     'arc:storage-apply-category-visibility',
     async (
       _e,
@@ -1030,21 +1032,21 @@ export function registerStorageIpc(
     }
   );
 
-  ipcMain.handle('arc:storage-delete-category', async (_e, id: unknown) => {
+  arcIpc.handle('arc:storage-delete-category', async (_e, id: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root || typeof id !== 'string') return;
     await deleteCategoryFromDb(root, id);
   });
 
-  ipcMain.handle('arc:storage-list-tags-by-category', async (_e, categoryId: unknown) => {
+  arcIpc.handle('arc:storage-list-tags-by-category', async (_e, categoryId: unknown) => {
     const root = await readLibraryRoot();
     if (!root || typeof categoryId !== 'string') return [];
     await ensureLibraryReady(root);
     return listTagsByCategory(root, categoryId);
   });
 
-  ipcMain.handle('arc:storage-list-all-tags', async () => {
+  arcIpc.handle('arc:storage-list-all-tags', async () => {
     await yieldForNavigationIpc();
     const root = await readLibraryRoot();
     if (!root) return [];
@@ -1052,21 +1054,21 @@ export function registerStorageIpc(
     return listAllTags(root);
   });
 
-  ipcMain.handle('arc:storage-upsert-tag', async (_e, tag: unknown) => {
+  arcIpc.handle('arc:storage-upsert-tag', async (_e, tag: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root) throw new Error('Библиотека не выбрана');
     upsertTag(root, tag as TagRow);
   });
 
-  ipcMain.handle('arc:storage-delete-tag', async (_e, tagId: unknown) => {
+  arcIpc.handle('arc:storage-delete-tag', async (_e, tagId: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root || typeof tagId !== 'string') return;
     await deleteTagFromDb(root, tagId);
   });
 
-  ipcMain.handle('arc:storage-merge-tags', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:storage-merge-tags', async (_e, payload: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root) throw new Error('Библиотека не выбрана');
@@ -1079,14 +1081,14 @@ export function registerStorageIpc(
     return mergeTagsInStorage(input);
   });
 
-  ipcMain.handle('arc:storage-undo-merge-tags', async (_e, undo: unknown) => {
+  arcIpc.handle('arc:storage-undo-merge-tags', async (_e, undo: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root) throw new Error('Библиотека не выбрана');
     await undoMergeTagsInStorage(undo as MergeTagsUndo);
   });
 
-  ipcMain.handle('arc:storage-delete-tags', async (_e, tagIds: unknown) => {
+  arcIpc.handle('arc:storage-delete-tags', async (_e, tagIds: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root) throw new Error('Библиотека не выбрана');
@@ -1095,14 +1097,14 @@ export function registerStorageIpc(
     return deleteTagsInStorage(tagIds.filter((id): id is string => typeof id === 'string'));
   });
 
-  ipcMain.handle('arc:storage-undo-delete-tags', async (_e, undo: unknown) => {
+  arcIpc.handle('arc:storage-undo-delete-tags', async (_e, undo: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root) throw new Error('Библиотека не выбрана');
     await undoDeleteTagsInStorage(undo as DeleteTagsUndo);
   });
 
-  ipcMain.handle('arc:storage-list-collections', async () => {
+  arcIpc.handle('arc:storage-list-collections', async () => {
     await yieldForNavigationIpc();
     const root = await readLibraryRoot();
     if (!root) return [];
@@ -1110,21 +1112,21 @@ export function registerStorageIpc(
     return listCollections(root);
   });
 
-  ipcMain.handle('arc:storage-upsert-collection', async (_e, col: unknown) => {
+  arcIpc.handle('arc:storage-upsert-collection', async (_e, col: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root) throw new Error('Библиотека не выбрана');
     upsertCollection(root, col as CollectionRow);
   });
 
-  ipcMain.handle('arc:storage-delete-collection', async (_e, id: unknown) => {
+  arcIpc.handle('arc:storage-delete-collection', async (_e, id: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root || typeof id !== 'string') return;
     await deleteCollectionFromDb(root, id);
   });
 
-  ipcMain.handle('arc:storage-merge-collection', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:storage-merge-collection', async (_e, payload: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root) throw new Error('Библиотека не выбрана');
@@ -1135,7 +1137,7 @@ export function registerStorageIpc(
     await mergeCollectionInto(root, sourceId, targetId);
   });
 
-  ipcMain.handle('arc:storage-duplicate-collection', async (_e, sourceId: unknown) => {
+  arcIpc.handle('arc:storage-duplicate-collection', async (_e, sourceId: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root) throw new Error('Библиотека не выбрана');
@@ -1143,7 +1145,7 @@ export function registerStorageIpc(
     return duplicateCollection(root, sourceId);
   });
 
-  ipcMain.handle('arc:storage-move-collection', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:storage-move-collection', async (_e, payload: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root) throw new Error('Библиотека не выбрана');
@@ -1154,7 +1156,7 @@ export function registerStorageIpc(
     await moveCollectionToParent(root, sectionId, newParentId);
   });
 
-  ipcMain.handle('arc:storage-collection-counts', async () => {
+  arcIpc.handle('arc:storage-collection-counts', async () => {
     await yieldForNavigationIpc();
     const root = await readLibraryRoot();
     if (!root) return {};
@@ -1162,7 +1164,7 @@ export function registerStorageIpc(
     return getCollectionCardCounts(root);
   });
 
-  ipcMain.handle('arc:storage-collection-preview-slices', async (_e, limit: unknown) => {
+  arcIpc.handle('arc:storage-collection-preview-slices', async (_e, limit: unknown) => {
     await yieldForNavigationIpc();
     const root = await readLibraryRoot();
     if (!root) return {};
@@ -1176,7 +1178,7 @@ export function registerStorageIpc(
     return out;
   });
 
-  ipcMain.handle('arc:storage-collections-sidebar', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:storage-collections-sidebar', async (_e, payload: unknown) => {
     await yieldForNavigationIpc();
     const root = await readLibraryRoot();
     if (!root) return { collections: [], counts: {}, previews: {} };
@@ -1210,69 +1212,62 @@ export function registerStorageIpc(
     return { collections, counts, previews };
   });
 
-  ipcMain.handle('arc:storage-collection-stats', async (_e, collectionId: unknown) => {
+  arcIpc.handle('arc:storage-collection-stats', async (_e, collectionId: unknown) => {
     const root = await readLibraryRoot();
     if (!root || typeof collectionId !== 'string') return null;
     await ensureLibraryReady(root);
     return getCollectionStats(root, collectionId);
   });
 
-  ipcMain.handle('arc:storage-get-moodboard', async () => {
+  arcIpc.handle('arc:storage-get-moodboard', async () => {
     await yieldForNavigationIpc();
     const root = await readLibraryRoot();
     if (!root) return { version: 1, moodboardCardIds: [] };
     return getMoodboardData(root);
   });
 
-  ipcMain.handle('arc:storage-save-moodboard', async (_e, data: unknown) => {
+  arcIpc.handle('arc:storage-save-moodboard', async (_e, data: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root) throw new Error('Библиотека не выбрана');
     await saveMoodboardData(root, data as ArcMoodboardV1);
   });
 
-  ipcMain.handle('arc:storage-get-system', async () => {
+  arcIpc.handle('arc:storage-get-system', async () => {
     const root = await readLibraryRoot();
     if (!root) return null;
     return getSystemData(root);
   });
 
-  ipcMain.handle('arc:storage-save-system', async (_e, data: unknown) => {
+  arcIpc.handle('arc:storage-save-system', async (_e, data: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root) throw new Error('Библиотека не выбрана');
     await saveSystemData(root, data as ArcSystemV1);
   });
 
-  ipcMain.handle('arc:storage-skipped-pairs', async () => {
+  arcIpc.handle('arc:storage-skipped-pairs', async () => {
     const root = await readLibraryRoot();
     if (!root) return [];
     await ensureLibraryReady(root);
     return listSkippedDuplicatePairs(root);
   });
 
-  ipcMain.handle('arc:storage-add-skipped-pair', async (_e, idA: unknown, idB: unknown) => {
+  arcIpc.handle('arc:storage-add-skipped-pair', async (_e, idA: unknown, idB: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root || typeof idA !== 'string' || typeof idB !== 'string') return;
     addSkippedDuplicatePair(root, idA, idB);
   });
 
-  ipcMain.handle('arc:storage-cards-phash', async () => {
+  arcIpc.handle('arc:storage-cards-phash', async () => {
     const root = await readLibraryRoot();
     if (!root) return [];
     await ensureLibraryReady(root);
     return getCardsWithPhash(root);
   });
 
-  ipcMain.handle('arc:storage-rebuild-index', async () => {
-    assertNotMaintenance();
-    const root = await readLibraryRoot();
-    if (!root) throw new Error('Библиотека не выбрана');
-    await rebuildIndexFromCardJson(root);
-  });
-
-  ipcMain.handle('arc:scan-library-orphan-files', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:scan-library-orphan-files', async (_e, payload: unknown) => {
     const root = await readLibraryRoot();
     if (!root) return { orphans: [] as string[] };
 
@@ -1342,15 +1337,7 @@ export function registerStorageIpc(
     return { orphans };
   });
 
-  ipcMain.handle('arc:delete-card-folder', async (_e, cardId: unknown) => {
-    assertNotMaintenance();
-    const root = await readLibraryRoot();
-    if (!root || typeof cardId !== 'string' || !isPlainCardId(cardId)) return;
-    const { deleteCardFolder } = await import('./storage/cardFolder');
-    await deleteCardFolder(root, cardId);
-  });
-
-  ipcMain.handle('arc:storage-list-cards-sharing-tags', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:storage-list-cards-sharing-tags', async (_e, payload: unknown) => {
     const root = await readLibraryRoot();
     if (!root || !payload || typeof payload !== 'object') return [];
     const p = payload as { tagIds?: unknown; excludeCardId?: unknown; limit?: unknown };
@@ -1364,7 +1351,7 @@ export function registerStorageIpc(
     );
   });
 
-  ipcMain.handle('arc:color-search-cards', async (_e, payload: unknown) => {
+  arcIpc.handle('arc:color-search-cards', async (_e, payload: unknown) => {
     assertNotMaintenance();
     const root = await readLibraryRoot();
     if (!root) return [];

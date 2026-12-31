@@ -1,11 +1,11 @@
 import { randomBytes } from 'crypto';
-import { stat } from 'fs/promises';
+import { stat, realpath } from 'fs/promises';
 import os from 'os';
 import path from 'path';
 
 import { app } from 'electron';
 
-import { isAllowedMediaExt, isInsideLibrary } from './arcMediaPath';
+import { existingChild, isAllowedMediaExt, isInsideLibrary } from './arcMediaPath';
 import { syncStagingTokenToMediaWorker } from './mediaServerHost';
 import { readLibraryRootConfigSync } from '../librarySessionSnapshot';
 
@@ -47,8 +47,7 @@ function isUnderDir(candidateAbs: string, rootAbs: string): boolean {
 }
 
 /** Temp / userData roots where ARC may create staged media copies. */
-export function isTrustedStagingRoot(absPath: string): boolean {
-  const resolved = path.resolve(absPath);
+function stagingRoots(): string[] {
   const roots: string[] = [os.tmpdir()];
   try {
     roots.push(app.getPath('temp'));
@@ -56,7 +55,11 @@ export function isTrustedStagingRoot(absPath: string): boolean {
   } catch {
     /* app may be unavailable in unit tests */
   }
-  return roots.some((root) => isUnderDir(resolved, root));
+  return roots;
+}
+
+export function isTrustedStagingRoot(absPath: string): boolean {
+  return stagingRoots().some(root => isUnderDir(absPath, root));
 }
 
 /** Remember user-selected / import paths so staging tokens stay limited to known files. */
@@ -103,14 +106,27 @@ export function isTrashableAbsPath(absPath: string, trustedTrashRoot?: string | 
   return false;
 }
 
+export async function resolveStagingPath(source: string, libraryRoot: string | null): Promise<string | null> {
+  pruneExpiredAllowlist();
+  if (stagingAllowlist.has(source)) return realpath(source).catch(() => null);
+  const roots = [libraryRoot, ...(readLibraryRootConfigSync().libraries ?? []).map(lib => lib.path),
+    ...stagingRoots()];
+  for (const root of roots) {
+    if (root && path.resolve(root) === source) return realpath(source).catch(() => null);
+    if (root && isInsideLibrary(root, source)) return existingChild(root, source);
+  }
+  return null;
+}
+
 /** Регистрирует абсолютный путь для выдачи через media server по одноразовому токену (?stg=). */
 export async function registerMediaStagingToken(
   absPath: string,
   libraryRoot: string | null = null
 ): Promise<string | null> {
-  const resolved = path.resolve(absPath.trim());
+  const source = path.resolve(absPath.trim());
+  if (!isAllowedStagingAbsPath(source, libraryRoot)) return null;
+  const resolved = await resolveStagingPath(source, libraryRoot);
   if (!resolved) return null;
-  if (!isAllowedStagingAbsPath(resolved, libraryRoot)) return null;
 
   try {
     const st = await stat(resolved);

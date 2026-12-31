@@ -28,6 +28,7 @@ const runtime = vi.hoisted(() => ({
   failNextImport: false
 }));
 
+vi.mock('../arcIpc', async () => ({ arcIpc: (await import('electron')).ipcMain }));
 vi.mock('electron', () => ({
   app: { getPath: () => runtime.temp, getVersion: () => '0.0.0-test' },
   BrowserWindow: { getAllWindows: () => [] },

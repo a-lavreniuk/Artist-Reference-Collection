@@ -116,12 +116,7 @@ export default function LibraryManageModal({
                       setEmptySubmitted(false);
                       setFieldError(false);
                     }}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter') {
-                        event.preventDefault();
-                        void submitRename();
-                      }
-                    }}
+                    data-modal-submit=""
                   />
                 </label>
               </div>
@@ -152,7 +147,7 @@ export default function LibraryManageModal({
                 </button>
                 <button
                   type="button"
-                  className="btn btn-brand btn-ds btn-s"
+                  data-modal-default="" className="btn btn-brand btn-ds btn-s"
                   onClick={() => void submitRename()}
                   disabled={!canSave}
                 >

@@ -8,7 +8,7 @@ export function fileUriToAbsPath(uri: string): string | null {
   if (!line || line.startsWith('#')) return null;
   try {
     const url = new URL(line);
-    if (url.protocol !== 'file:') return null;
+    if (url.protocol !== 'file:' || url.hostname || url.search || url.hash) return null;
     let p = decodeURIComponent(url.pathname);
     if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
     return p ? path.normalize(p) : null;
@@ -87,7 +87,8 @@ export function uniqueAbsPaths(paths: string[]): string[] {
   const out: string[] = [];
   for (const raw of paths) {
     const trimmed = raw.trim();
-    if (!trimmed || trimmed.includes('\0')) continue;
+    if (!path.isAbsolute(trimmed) || trimmed.includes('\0') || /^[\\/]{2}/.test(trimmed)) continue;
+    if (process.platform === 'win32' && !/^[a-z]:[\\/][^:]*$/i.test(trimmed)) continue;
     const resolved = path.resolve(trimmed);
     const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
     if (seen.has(key)) continue;

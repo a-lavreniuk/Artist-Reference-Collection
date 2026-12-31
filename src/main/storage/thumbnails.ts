@@ -27,8 +27,8 @@ function luminanceHistogram(data: Buffer, channels: number): number[] {
   return h.map((x) => x / sum);
 }
 
-async function hashFromRotatedBuffer(input: Buffer, rotate: number): Promise<{ hash: string; hist?: number[] }> {
-  let pipeline = sharp(input).rotate(rotate).resize(SAMPLE, SAMPLE, { fit: 'inside' });
+async function hashFromRotatedBuffer(input: Buffer | string, rotate: number): Promise<{ hash: string; hist?: number[] }> {
+  const pipeline = sharp(input).timeout({ seconds: 45 }).rotate(rotate).resize(SAMPLE, SAMPLE, { fit: 'inside' });
   const sampled = await pipeline.ensureAlpha().raw().toBuffer({ resolveWithObject: true });
   const small = await sharp(sampled.data, {
     raw: { width: sampled.info.width, height: sampled.info.height, channels: sampled.info.channels }
@@ -50,12 +50,11 @@ async function hashFromRotatedBuffer(input: Buffer, rotate: number): Promise<{ h
 
 export async function computeImagePhash(inputAbs: string | Buffer): Promise<ImageDupFingerprint | null> {
   try {
-    const input = typeof inputAbs === 'string' ? await readFileBuffer(inputAbs) : inputAbs;
     const rots = [0, 90, 180, 270] as const;
     const rotHashes: [string, string, string, string] = ['', '', '', ''];
     let hist: number[] | null = null;
     for (let i = 0; i < rots.length; i++) {
-      const { hash, hist: h } = await hashFromRotatedBuffer(input, rots[i]!);
+      const { hash, hist: h } = await hashFromRotatedBuffer(inputAbs, rots[i]!);
       rotHashes[i] = hash;
       if (h) hist = h;
     }
@@ -66,12 +65,14 @@ export async function computeImagePhash(inputAbs: string | Buffer): Promise<Imag
   }
 }
 
-async function readFileBuffer(abs: string): Promise<Buffer> {
-  const fs = await import('fs/promises');
-  return fs.readFile(abs);
+
+async function dominantStats(input: string, pixels: number) {
+  if (pixels <= 16_000_000) return sharp(input).stats();
+  const sample = await sharp(input).timeout({ seconds: 45 }).resize(512, 512, { fit: 'inside' }).png().toBuffer();
+  return sharp(sample).stats();
 }
 
-function dominantFromStats(stats: sharp.Stats): string {
+function dominantFromStats(stats: { dominant: { r: number; g: number; b: number } }): string {
   const d = stats.dominant;
   if (!d) return '#2a2a2a';
   const r = Math.round(d.r);
@@ -83,6 +84,7 @@ function dominantFromStats(stats: sharp.Stats): string {
 async function writeThumbWebp(input: Buffer | string, outputAbs: string, maxSide: number): Promise<void> {
   const quality = maxSide <= THUMB_S_MAX ? 88 : 85;
   await sharp(input)
+    .timeout({ seconds: 45 })
     .rotate()
     .resize(maxSide, maxSide, { fit: 'inside', withoutEnlargement: true, kernel: 'lanczos3' })
     .webp({ quality, effort: 6, smartSubsample: false })
@@ -104,21 +106,22 @@ export async function generateImageThumbnails(
   thumbLAbs: string,
   computePhash: boolean
 ): Promise<ThumbnailResult> {
-  const inputBuf = await readFileBuffer(sourceAbs);
-  const meta = await sharp(inputBuf).metadata();
+  const meta = await sharp(sourceAbs).metadata();
   const width = meta.width ?? 0;
   const height = meta.height ?? 0;
-  const stats = await sharp(inputBuf).rotate().stats();
+  const stats = await dominantStats(sourceAbs, width * height);
   const dominantColorHex = dominantFromStats(stats);
 
-  await Promise.all([
-    writeThumbWebp(inputBuf, thumbSAbs, THUMB_S_MAX),
-    writeThumbWebp(inputBuf, thumbMAbs, THUMB_M_MAX),
-    writeThumbWebp(inputBuf, thumbLAbs, THUMB_L_MAX)
-  ]);
+  // Avoid three concurrent full-size decoders for large sources.
+  const sizes = [[thumbSAbs, THUMB_S_MAX], [thumbMAbs, THUMB_M_MAX], [thumbLAbs, THUMB_L_MAX]] as const;
+  if (width * height > 16_000_000) {
+    for (const [file, side] of sizes) await writeThumbWebp(sourceAbs, file, side);
+  } else {
+    await Promise.all(sizes.map(([file, side]) => writeThumbWebp(sourceAbs, file, side)));
+  }
 
-  const phash = computePhash ? await computeImagePhash(inputBuf) : undefined;
-  const palette = await computeImagePalette(inputBuf);
+  const phash = computePhash ? await computeImagePhash(sourceAbs) : undefined;
+  const palette = await computeImagePalette(sourceAbs);
   return { dominantColorHex, palette, width, height, ...(phash ? { phash } : {}) };
 }
 
@@ -128,17 +131,5 @@ export async function generateVideoThumbnailsFromFrame(
   thumbMAbs: string,
   thumbLAbs: string
 ): Promise<ThumbnailResult> {
-  const inputBuf = await readFileBuffer(frameJpegAbs);
-  const meta = await sharp(inputBuf).metadata();
-  const width = meta.width ?? 0;
-  const height = meta.height ?? 0;
-  const stats = await sharp(inputBuf).stats();
-  const dominantColorHex = dominantFromStats(stats);
-  await Promise.all([
-    writeThumbWebp(inputBuf, thumbSAbs, THUMB_S_MAX),
-    writeThumbWebp(inputBuf, thumbMAbs, THUMB_M_MAX),
-    writeThumbWebp(inputBuf, thumbLAbs, THUMB_L_MAX)
-  ]);
-  const palette = await computeImagePalette(inputBuf);
-  return { dominantColorHex, palette, width, height };
+  return generateImageThumbnails(frameJpegAbs, thumbSAbs, thumbMAbs, thumbLAbs, false);
 }

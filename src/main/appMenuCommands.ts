@@ -1,4 +1,5 @@
-import { app, ipcMain, Menu } from 'electron';
+import { arcIpc } from './arcIpc';
+import { app, Menu } from 'electron';
 import type { JumpListCategory, MenuItemConstructorOptions } from 'electron';
 import path from 'path';
 
@@ -132,6 +133,7 @@ export function buildAppMenuTemplate(): MenuItemConstructorOptions[] {
 }
 
 export function applyWindowsJumpList(): void {
+  if (app.commandLine?.hasSwitch('arc-temporary-profile')) return;
   if (process.platform !== 'win32') return;
   const screenshotsEnabled = readAppPreferencesSync().screenshotsEnabled;
   const items: Electron.JumpListItem[] = [
@@ -154,8 +156,8 @@ export function applyWindowsJumpList(): void {
   );
   const categories: JumpListCategory[] = [
     {
-      type: 'custom',
-      name: 'ARC',
+      // Windows only accepts separators in the standard Tasks category.
+      type: 'tasks',
       items
     }
   ];
@@ -186,12 +188,12 @@ export function registerAppMenuIpc(): void {
   if (ipcRegistered) return;
   ipcRegistered = true;
 
-  ipcMain.handle('arc:show-main-window-from-menu', () => {
+  arcIpc.handle('arc:show-main-window-from-menu', () => {
     showMainWindowFromUserAction();
     return { ok: true };
   });
 
-  ipcMain.handle('arc:app-menu-take-pending', () => {
+  arcIpc.handle('arc:app-menu-take-pending', () => {
     const action = pendingRendererAction;
     pendingRendererAction = null;
     return action;

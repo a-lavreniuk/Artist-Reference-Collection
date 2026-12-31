@@ -1,4 +1,4 @@
-export const ARC_API_HOSTS = ['127.0.0.1', 'localhost'];
+export const ARC_API_HOSTS = ['127.0.0.1'];
 /** Must match ARC_IMPORT_API_HOST in src/main/importApi/constants.ts */
 export const ARC_API_PRIMARY_HOST = '127.0.0.1';
 export const ARC_API_PORT = 47896;
@@ -38,7 +38,7 @@ async function authHeaders(extra = {}) {
 function fetchWithTimeout(url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  return fetch(url, { ...options, signal: controller.signal }).finally(() => clearTimeout(timer));
+  return fetch(url, { ...options, redirect: 'error', credentials: 'omit', cache: 'no-store', signal: controller.signal }).finally(() => clearTimeout(timer));
 }
 
 function isAbortError(err) {

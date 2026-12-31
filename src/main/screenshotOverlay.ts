@@ -1,4 +1,5 @@
-import { BrowserWindow, ipcMain, screen } from 'electron';
+import { arcIpc, registerArcWindow, isArcDevelopment } from './arcIpc';
+import { BrowserWindow, screen } from 'electron';
 import path from 'path';
 
 export type ScreenshotRegion = {
@@ -21,7 +22,7 @@ function preloadPath(): string {
 }
 
 function pickerPageUrl(): string {
-  const dev = process.env.NODE_ENV === 'development';
+  const dev = isArcDevelopment();
   if (dev) return 'http://localhost:5173/screenshot-picker.html';
   return path.join(__dirname, '..', 'renderer', 'dist', 'screenshot-picker.html');
 }
@@ -59,7 +60,7 @@ export function registerScreenshotPickerIpc(): void {
   if (ipcRegistered) return;
   ipcRegistered = true;
 
-  ipcMain.handle('arc:screenshot-picker-confirm', (_event, region: unknown) => {
+  arcIpc.handle('arc:screenshot-picker-confirm', (_event, region: unknown) => {
     const sanitized = sanitizeRegion(region);
     if (!sanitized) {
       finishPicker({ action: 'cancel' });
@@ -69,7 +70,7 @@ export function registerScreenshotPickerIpc(): void {
     return { ok: true };
   });
 
-  ipcMain.handle('arc:screenshot-picker-cancel', () => {
+  arcIpc.handle('arc:screenshot-picker-cancel', () => {
     finishPicker({ action: 'cancel' });
     return { ok: true };
   });
@@ -113,9 +114,10 @@ export async function openScreenshotAreaPicker(): Promise<ScreenshotPickerResult
         preload: preloadPath(),
         contextIsolation: true,
         nodeIntegration: false,
-        sandbox: false
+        sandbox: true
       }
     });
+    registerArcWindow(win.webContents, 'screenshot-picker.html');
 
     overlayWin = win;
 

@@ -1,3 +1,4 @@
+import { extractDroppedFilePaths } from '../../media/droppedFilePaths';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
@@ -606,7 +607,7 @@ export default function ImportHost({ children }: { children: ReactNode }) {
       if (isPasteImportBlocked(event)) return;
       const assignCollectionId = collectionIdFromPathname(location.pathname) ?? undefined;
       const droppedPaths = droppedPathsFromClipboard(
-        window.arc?.getPathsForDroppedDataTransfer,
+        extractDroppedFilePaths,
         event.clipboardData
       );
       if (droppedPaths.length > 0) {

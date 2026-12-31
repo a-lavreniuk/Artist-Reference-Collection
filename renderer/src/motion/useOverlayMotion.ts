@@ -175,7 +175,7 @@ export function useOverlayMotion<T extends HTMLElement>(
   return ref;
 }
 
-export function useOverlayMotionPair(
+export function useOverlayMotionPair<T extends HTMLElement = HTMLElement>(
   open: boolean,
   options: Omit<Options, 'open'> & { backdropPreset?: OverlayMotionPreset } = {}
 ) {
@@ -185,8 +185,8 @@ export function useOverlayMotionPair(
     durationToken = 'base',
     onExitComplete
   } = options;
-  const panelRef = useRef<HTMLElement | null>(null);
-  const backdropRef = useRef<HTMLElement | null>(null);
+  const panelRef = useRef<T | null>(null);
+  const backdropRef = useRef<T | null>(null);
   const [render, setRender] = useState(open);
   const openRef = useRef(open);
   const prevOpenRef = useRef<boolean | null>(null);

@@ -27,16 +27,22 @@ export async function ensureVisionSafeImagePath(sourceAbs: string): Promise<{
   const dir = visionCacheDir();
   await mkdir(dir, { recursive: true });
   const out = path.join(dir, `vision-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`);
-  await sharp(sourceAbs)
-    .rotate()
-    .resize({
-      width: VISION_MAX_EDGE_PX,
-      height: VISION_MAX_EDGE_PX,
-      fit: 'inside',
-      withoutEnlargement: true
-    })
-    .jpeg({ quality: 85, mozjpeg: true })
-    .toFile(out);
+  try {
+    await sharp(sourceAbs)
+      .timeout({ seconds: 45 })
+      .rotate()
+      .resize({
+        width: VISION_MAX_EDGE_PX,
+        height: VISION_MAX_EDGE_PX,
+        fit: 'inside',
+        withoutEnlargement: true
+      })
+      .jpeg({ quality: 85, mozjpeg: true })
+      .toFile(out);
+  } catch (error) {
+    await rm(out, { force: true }).catch(() => {});
+    throw error;
+  }
 
   return {
     path: out,

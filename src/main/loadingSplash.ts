@@ -1,4 +1,5 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { arcIpc, registerArcWindow, isArcDevelopment } from './arcIpc';
+import { app, BrowserWindow } from 'electron';
 import path from 'path';
 
 import {
@@ -52,7 +53,7 @@ function preloadPath(): string {
 }
 
 function splashPageUrl(): string {
-  const dev = process.env.NODE_ENV === 'development';
+  const dev = isArcDevelopment();
   if (dev) return 'http://localhost:5173/loading-screen.html';
   return path.join(__dirname, '..', 'renderer', 'dist', 'loading-screen.html');
 }
@@ -143,10 +144,11 @@ async function createLoadingSplashWindow(): Promise<BrowserWindow> {
       preload: preloadPath(),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       backgroundThrottling: false
     }
   });
+  registerArcWindow(win.webContents, 'loading-screen.html');
 
   splashWin = win;
 
@@ -182,14 +184,14 @@ async function closeLoadingSplashWithFade(): Promise<void> {
     }
 
     const onFadeComplete = () => {
-      ipcMain.removeListener('loading:splash-fade-complete', onFadeComplete);
+      removeFadeListener();
       if (win && !win.isDestroyed()) win.destroy();
       if (splashWin === win) splashWin = null;
       splashReady = false;
       resolve();
     };
 
-    ipcMain.once('loading:splash-fade-complete', onFadeComplete);
+    const removeFadeListener = arcIpc.on('loading:splash-fade-complete', onFadeComplete);
     win.webContents.send('loading:splash-fade-out');
     setTimeout(onFadeComplete, FADE_OUT_MS + 150);
   });
@@ -275,7 +277,7 @@ export function registerLoadingSplashIpc(): void {
   if (ipcRegistered) return;
   ipcRegistered = true;
 
-  ipcMain.handle('loading:splash-ready', () => {
+  arcIpc.handle('loading:splash-ready', () => {
     splashReady = true;
     pushSplashState();
     splashReadyResolve?.();
@@ -283,7 +285,7 @@ export function registerLoadingSplashIpc(): void {
     return { ok: true };
   });
 
-  ipcMain.handle('loading:bootstrap-progress', (_event, payload: unknown) => {
+  arcIpc.handle('loading:bootstrap-progress', (_event, payload: unknown) => {
     if (!payload || typeof payload !== 'object') return { ok: false };
     const p = payload as { percent?: unknown; phaseText?: unknown };
     const percent = typeof p.percent === 'number' ? p.percent : NaN;
@@ -293,7 +295,7 @@ export function registerLoadingSplashIpc(): void {
     return { ok: true };
   });
 
-  ipcMain.handle('loading:bootstrap-complete', () => {
+  arcIpc.handle('loading:bootstrap-complete', () => {
     setLoadingSplashMilestone(99, phaseText);
     bootstrapCompleteResolve?.();
     bootstrapCompleteResolve = null;

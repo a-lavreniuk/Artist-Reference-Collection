@@ -1,5 +1,6 @@
+import { modelFiles, verifyModelFile, type FilePin } from './modelIntegrity';
 import { createWriteStream } from 'fs';
-import { mkdir, rm, stat } from 'fs/promises';
+import { lstat, mkdir, rename, rm, stat } from 'fs/promises';
 import path from 'path';
 import { Transform } from 'stream';
 import { pipeline } from 'stream/promises';
@@ -113,7 +114,8 @@ export async function downloadHfFile(
   onProgress?: (info: DownloadProgressInfo) => void,
   progressOffset = 0,
   progressWeight = HF_FILE_PROGRESS_SCALE,
-  remoteFilename = filename
+  remoteFilename = filename,
+  sizeLimit = Number.MAX_SAFE_INTEGER
 ): Promise<string> {
   await mkdir(destDir, { recursive: true });
   const destPath = path.join(destDir, filename);
@@ -184,8 +186,17 @@ export async function downloadHfFile(
       const remaining = Math.max(0, total - existingBytes);
       await assertEnoughDiskSpace(destDir, remaining);
 
-      let received = existingBytes;
       const append = existingBytes > 0 && res.status === 206;
+      if (res.status === 206 && !contentRange?.startsWith('bytes ' + existingBytes + '-')) {
+        await res.body.cancel();
+        throw new Error('Сервер вернул неверный диапазон');
+      }
+      if (!append) total = contentLength;
+      if (total > sizeLimit) {
+        await res.body.cancel();
+        throw new Error('Размер модели превышает ожидаемый');
+      }
+      let received = append ? existingBytes : 0;
       const fileStream = createWriteStream(destPath, { flags: append ? 'a' : 'w' });
       let lastProgressAt = 0;
 
@@ -198,6 +209,7 @@ export async function downloadHfFile(
               return;
             }
             received += chunk.length;
+            if (received > sizeLimit) throw new Error('Размер модели превышает ожидаемый');
             const now = Date.now();
             if (total > 0 && (now - lastProgressAt >= 200 || received >= total)) {
               lastProgressAt = now;
@@ -241,6 +253,30 @@ export async function downloadHfFile(
   } finally {
     activeAbort = null;
   }
+}
+
+export async function downloadCheckedFile(
+  dir: string, repo: string, name: string, revision: string | undefined, pin: FilePin,
+  onProgress?: (info: DownloadProgressInfo) => void
+): Promise<string> {
+  const target = path.join(dir, name);
+  if (await verifyModelFile(target, pin)) {
+    onProgress?.({ percent: 100, bytesReceived: pin.size, bytesTotal: pin.size });
+    return target;
+  }
+  const partial = target + '.part';
+  const info = await lstat(partial).catch(() => null);
+  if (info && (!info.isFile() || info.nlink !== 1)) throw new Error('Недопустимый временный файл модели');
+  if (info && info.size >= pin.size && !(await verifyModelFile(partial, pin))) await rm(partial);
+  if (!(await verifyModelFile(partial, pin))) {
+    await downloadHfFile(path.dirname(target), repo, path.basename(partial), revision, onProgress, 0, 100, name, pin.size);
+  }
+  if (!(await verifyModelFile(partial, pin))) {
+    await rm(partial, { force: true });
+    throw new Error('Проверка SHA-256 не пройдена: ' + name);
+  }
+  await rename(partial, target);
+  return target;
 }
 
 export async function downloadGgufFile(
@@ -291,11 +327,12 @@ export async function downloadGgufModel(
     const file = files[i];
     const hfId = file.hfId ?? entry.hfId;
     let fileBytes = 0;
-    const dest = await downloadHfFile(
+    const dest = await downloadCheckedFile(
       destDir,
       hfId,
       file.name,
       entry.hfRevision,
+      modelFiles(entry.role)[file.name],
       (info) => {
         fileBytes = info.bytesReceived ?? 0;
         const percent = Math.max(peakPercent, ggufOverallPercent(i, files.length, info.percent));

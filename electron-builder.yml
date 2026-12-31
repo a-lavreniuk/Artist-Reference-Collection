@@ -1,5 +1,14 @@
 appId: com.arc.artist-reference-collection
 productName: ARC
+# SQLite 13, Sharp and the AI runtimes ship platform binaries. Keep their Node-API builds.
+npmRebuild: false
+asar: true
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
 copyright: Copyright © ARC
 protocols:
   - name: ARC
@@ -8,21 +17,23 @@ protocols:
 directories:
   output: dist-electron
   buildResources: build
+beforePack: scripts/package-main.cjs
 files:
-  - main/**/*
-  - "!main/feedbackShortcut.js"
-  - "!main/feedback/bugReportLink.js"
-  - "!main/feedback/supportSubmission.js"
-  - preload/**/*
+  - preload/index.js
   - renderer/dist/**/*
   - package.json
   - node_modules/**/*
+  - "!**/__tests__/**"
+  - "!**/*.test.js"
+  - "!**/*.spec.js"
+  - "!**/*.map"
+  - "!**/.env*"
   - "!**/*.gguf"
   - "!**/models/transformers/**"
   - "!**/models/llama/**"
 asarUnpack:
   - "**/node_modules/ffmpeg-static/**"
-  - "**/node_modules/ffprobe-static/**"
+  - "**/node_modules/@derhuerst/ffprobe-static/**"
   - "**/node_modules/better-sqlite3/**"
   - "**/node_modules/sharp/**"
   - "**/node_modules/onnxruntime-node/**"
@@ -44,8 +55,8 @@ mac:
         - x64
   icon: build/icons/icon-512.png
   category: public.app-category.graphics-design
-  hardenedRuntime: false
-  gatekeeperAssess: false
+  hardenedRuntime: true
+  notarize: true
 win:
   target:
     - target: nsis
@@ -59,8 +70,8 @@ nsis:
   perMachine: false
   runAfterFinish: true
   differentialPackage: true
-  deleteAppDataOnUninstall: true
-  include: uninstaller.nsh
+  # Preserve the library profile and credentials when reinstalling.
+  deleteAppDataOnUninstall: false
 # Primary auto-update feed (app-update.yml). GitLab mirror is published in CI after GitHub.
 publish:
   provider: github

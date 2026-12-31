@@ -1,4 +1,5 @@
-import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron';
+import { arcIpc, registerArcWindow, isArcDevelopment } from './arcIpc';
+import { BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import path from 'path';
 
 import { sanitizeEyedropperHex } from './colorEyedropperHex';
@@ -28,7 +29,7 @@ function preloadPath(): string {
 }
 
 function pickerPageUrl(): string {
-  const dev = process.env.NODE_ENV === 'development';
+  const dev = isArcDevelopment();
   if (dev) return 'http://localhost:5173/color-eyedropper.html';
   return path.join(__dirname, '..', 'renderer', 'dist', 'color-eyedropper.html');
 }
@@ -65,7 +66,7 @@ export function registerColorEyedropperIpc(): void {
   if (ipcRegistered) return;
   ipcRegistered = true;
 
-  ipcMain.handle('arc:color-eyedropper-start', async () => {
+  arcIpc.handle('arc:color-eyedropper-start', async () => {
     destroyScreenshotOverlay();
     destroyScreenshotWindowPicker();
     if (resolvePicker) {
@@ -118,9 +119,10 @@ export function registerColorEyedropperIpc(): void {
             preload: preloadPath(),
             contextIsolation: true,
             nodeIntegration: false,
-            sandbox: false
+            sandbox: true
           }
         });
+        registerArcWindow(win.webContents, 'color-eyedropper.html');
 
         overlayWins.push(win);
         const contentsId = win.webContents.id;
@@ -164,13 +166,13 @@ export function registerColorEyedropperIpc(): void {
     return { ok: false as const, cancelled: true as const };
   });
 
-  ipcMain.handle('arc:color-eyedropper-get-frame', (event: IpcMainInvokeEvent) => {
+  arcIpc.handle('arc:color-eyedropper-get-frame', (event: IpcMainInvokeEvent) => {
     const frame = framesByWebContents.get(event.sender.id);
     if (!frame) return { ok: false as const };
     return { ok: true as const, dataUrl: frame.dataUrl, scaleFactor: frame.scaleFactor };
   });
 
-  ipcMain.handle('arc:color-eyedropper-confirm', (_event, hex: unknown) => {
+  arcIpc.handle('arc:color-eyedropper-confirm', (_event, hex: unknown) => {
     const sanitized = sanitizeEyedropperHex(hex);
     if (!sanitized) {
       finishPicker({ action: 'cancel' });
@@ -180,7 +182,7 @@ export function registerColorEyedropperIpc(): void {
     return { ok: true };
   });
 
-  ipcMain.handle('arc:color-eyedropper-cancel', () => {
+  arcIpc.handle('arc:color-eyedropper-cancel', () => {
     finishPicker({ action: 'cancel' });
     return { ok: true };
   });

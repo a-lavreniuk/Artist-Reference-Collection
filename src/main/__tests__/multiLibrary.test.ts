@@ -54,7 +54,11 @@ describe('multiLibrary manage', () => {
     fs.mkdirSync(path.join(tmpRoot, 'userData'), { recursive: true });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    const { resetLibraryStorageCache } = await import('../storage/libraryStorage');
+    resetLibraryStorageCache();
+    const { closeTagCatalogDb } = await import('../storage/tagCatalog');
+    closeTagCatalogDb();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   });
 

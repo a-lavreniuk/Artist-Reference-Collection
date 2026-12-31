@@ -11,6 +11,17 @@ import {
 import { extractPinUrlsFromBoardHtml, parsePinMediaFromHtml } from './lib/pinterest/pinParse.js';
 import { drainQueue, enqueue, queueLength, QUEUE_MAX } from './lib/queue.js';
 
+// Only extension pages and the service worker may read tokens and queued imports.
+void chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !changes.arcExtensionUiPrefs) return;
+  void chrome.tabs.query({}).then(tabs => {
+    for (const tab of tabs) {
+      if (tab.id != null) void chrome.tabs.sendMessage(tab.id, { type: 'arc:prefs-changed' }).catch(() => {});
+    }
+  });
+});
+
 const MENU_ID = 'arc-add-to-library';
 const DRAIN_ALARM = 'arc-drain-queue';
 const PIN_TAB_TIMEOUT_MS = 90_000;
@@ -757,6 +768,14 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (sender.id !== chrome.runtime.id) return false;
+  if (message?.type === 'arc:get-ui-prefs') {
+    void chrome.storage.local.get('arcExtensionUiPrefs').then(
+      data => sendResponse(data.arcExtensionUiPrefs ?? null), () => sendResponse(null)
+    );
+    return true;
+  }
+  if (message?.type?.startsWith?.('arc:download-') && sender.url !== chrome.runtime.getURL('popup.html')) return false;
   if (message?.type === 'arc:save-image' && typeof message.url === 'string') {
     void trySaveOrQueue({
       url: message.url,

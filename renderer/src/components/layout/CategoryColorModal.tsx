@@ -71,7 +71,7 @@ export default function CategoryColorModal({ initialHex, onClose, onSave }: Prop
             </button>
             <button
               type="button"
-              className="btn btn-brand btn-ds btn-s"
+              data-modal-default="" className="btn btn-brand btn-ds btn-s"
               disabled={isSaving}
               onClick={() => void handleSave()}
             >

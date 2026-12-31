@@ -1,8 +1,10 @@
-import { BrowserWindow, ipcMain, nativeImage } from 'electron';
+import { arcIpc, registerArcWindow, isArcDevelopment } from './arcIpc';
+import { bindDevToolsShortcuts } from './devTools';
+import { BrowserWindow, nativeImage } from 'electron';
 import path from 'path';
 
 import { readLibraryRootSync } from './libraryRootConfig';
-import { isInsideLibrary } from './media/arcMediaPath';
+import { existingChild } from './media/arcMediaPath';
 import { getCardByIdFromDb } from './storage/libraryStorage';
 
 export type OpenCardViewerPayload = {
@@ -27,7 +29,7 @@ function preloadPath(): string {
 }
 
 function viewerPageUrl(cardIds: string[], startIndex: number, context?: OpenCardViewerPayload['context']): string {
-  const dev = process.env.NODE_ENV === 'development';
+  const dev = isArcDevelopment();
   const query = new URLSearchParams({
     cards: cardIds.join(','),
     index: String(startIndex)
@@ -57,12 +59,11 @@ function clampOpacity(value: unknown): number {
   return Math.min(1, Math.max(0.2, n));
 }
 
-function resolveLibraryAbsPath(relativePath: string): string | null {
+async function resolveLibraryAbsPath(relativePath: string): Promise<string | null> {
   const root = readLibraryRootSync();
   if (!root || !relativePath.trim()) return null;
   const abs = path.resolve(root, relativePath.replace(/\//g, path.sep));
-  if (!isInsideLibrary(root, abs)) return null;
-  return abs;
+  return existingChild(root, abs);
 }
 
 function cardOriginalRel(cardId: string): string | null {
@@ -99,14 +100,17 @@ export function openCardViewerWindow(payload: OpenCardViewerPayload): void {
     backgroundColor: '#00000000',
     ...(process.platform === 'win32' ? { roundedCorners: true as const } : {}),
     webPreferences: {
+      devTools: isArcDevelopment(),
       preload: preloadPath(),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       backgroundThrottling: false
     }
   });
+  registerArcWindow(win.webContents, 'card-viewer.html');
 
+  if (isArcDevelopment()) bindDevToolsShortcuts(win);
   viewerWindows.add(win);
   win.on('closed', () => {
     viewerWindows.delete(win);
@@ -132,7 +136,7 @@ export function registerCardViewerIpc(): void {
   if (ipcRegistered) return;
   ipcRegistered = true;
 
-  ipcMain.handle('arc:card-viewer-open', (_event, payload: unknown) => {
+  arcIpc.handle('arc:card-viewer-open', (_event, payload: unknown) => {
     if (!payload || typeof payload !== 'object') return { ok: false as const };
     const raw = payload as OpenCardViewerPayload;
     openCardViewerWindow({
@@ -154,32 +158,32 @@ export function registerCardViewerIpc(): void {
     return { ok: true as const };
   });
 
-  ipcMain.handle('arc:card-viewer-set-always-on-top', (event, enabled: unknown) => {
+  arcIpc.handle('arc:card-viewer-set-always-on-top', (event, enabled: unknown) => {
     const win = windowFromEvent(event);
     if (!win) return { ok: false as const };
     win.setAlwaysOnTop(Boolean(enabled), 'floating');
     return { ok: true as const };
   });
 
-  ipcMain.handle('arc:card-viewer-set-opacity', (event, value: unknown) => {
+  arcIpc.handle('arc:card-viewer-set-opacity', (event, value: unknown) => {
     const win = windowFromEvent(event);
     if (!win) return { ok: false as const };
     win.setOpacity(clampOpacity(value));
     return { ok: true as const };
   });
 
-  ipcMain.handle('arc:card-viewer-close', (event) => {
+  arcIpc.handle('arc:card-viewer-close', (event) => {
     const win = windowFromEvent(event);
     win?.close();
     return { ok: true as const };
   });
 
-  ipcMain.handle('arc:card-viewer-resolve-path', (_event, relativePath: unknown) => {
+  arcIpc.handle('arc:card-viewer-resolve-path', (_event, relativePath: unknown) => {
     if (typeof relativePath !== 'string' || !relativePath.trim()) return null;
     return resolveLibraryAbsPath(relativePath);
   });
 
-  ipcMain.handle('arc:card-viewer-start-file-drag', async (event, payload: unknown) => {
+  arcIpc.handle('arc:card-viewer-start-file-drag', async (event, payload: unknown) => {
     const win = windowFromEvent(event);
     if (!win) return { ok: false as const };
 
@@ -198,7 +202,7 @@ export function registerCardViewerIpc(): void {
     }
     if (!relativePath) return { ok: false as const };
 
-    const absPath = resolveLibraryAbsPath(relativePath);
+    const absPath = await resolveLibraryAbsPath(relativePath);
     if (!absPath) return { ok: false as const };
 
     let icon = nativeImage.createFromPath(absPath);

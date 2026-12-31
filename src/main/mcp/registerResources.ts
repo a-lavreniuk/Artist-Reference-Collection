@@ -15,6 +15,9 @@ async function readCardResource(
   const root = deps.getLibraryRoot();
   if (!root) throw new Error('Библиотека не выбрана');
   await ensureLibraryReady(root);
+  if (!isMcpToolEnabled('arc_card_media_resources') || deps.getLibraryRoot() !== root || !deps.isMcpEnabled()) {
+    throw new Error('MCP resource unavailable');
+  }
   const url = await resolveCardMediaUrl(root, cardId, variant);
   if (!url) throw new Error('Медиа недоступно');
   const rel = await getCardMediaRel(root, cardId, variant);

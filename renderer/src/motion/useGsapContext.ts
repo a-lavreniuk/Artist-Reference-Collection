@@ -1,9 +1,9 @@
 import { useEffect, useRef } from 'react';
-import type { Context } from 'gsap';
+import type { gsap } from 'gsap';
 import { ensureGsapSetup } from './gsapSetup';
 
-export function useGsapContext(scope?: React.RefObject<Element | null>): Context {
-  const ctxRef = useRef<Context | null>(null);
+export function useGsapContext(scope?: React.RefObject<Element | null>): gsap.Context {
+  const ctxRef = useRef<gsap.Context | null>(null);
 
   useEffect(() => {
     const gsap = ensureGsapSetup();

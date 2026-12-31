@@ -19,7 +19,7 @@ import {
   safeReadArray
 } from './internal';
 import { notifyCollectionsChanged } from './events';
-import type { CategoryRecord, NavbarMetrics, TagRecord } from './types';
+import type { NavbarMetrics, TagRecord } from './types';
 import type { CollectionRecord, CardRecord } from '../arcSchema';
 import { getAllCategories } from './categories';
 import { getAllCollections } from './collections';
@@ -53,31 +53,22 @@ export async function getNavbarMetrics(): Promise<NavbarMetrics> {
     };
   }
 
-  let cards: CardRecord[] = [];
-  let collections: CollectionRecord[] = [];
-  let moodboardIds: string[] = [];
-  let categories: CategoryRecord[] = [];
-
-  if (b === 'file') {
-    /* handled above */
-  } else {
-    cards = safeReadArray<{ id: string; type?: string }>(STORAGE_KEYS.cards).map((raw, i) => ({
-      id: typeof raw.id === 'string' ? raw.id : `c-${i}`,
-      type: raw.type === 'video' ? ('video' as const) : ('image' as const),
-      addedAt: new Date().toISOString(),
-      originalRelativePath: 'legacy',
-      thumbRelativePath: 'legacy',
-      tagIds: [],
-      collectionIds: []
-    }));
-    collections = safeReadArray<unknown>(STORAGE_KEYS.collections)
-      .map(normalizeCollectionRecord)
-      .filter((c): c is CollectionRecord => c !== null);
-    moodboardIds = safeReadArray<{ id?: string }>(STORAGE_KEYS.moodboard)
-      .map((x) => x.id)
-      .filter((id): id is string => typeof id === 'string');
-    categories = readCategoriesLocal();
-  }
+  const cards = safeReadArray<{ id: string; type?: string }>(STORAGE_KEYS.cards).map((raw, i) => ({
+    id: typeof raw.id === 'string' ? raw.id : `c-${i}`,
+    type: raw.type === 'video' ? ('video' as const) : ('image' as const),
+    addedAt: new Date().toISOString(),
+    originalRelativePath: 'legacy',
+    thumbRelativePath: 'legacy',
+    tagIds: [],
+    collectionIds: []
+  }));
+  const collections = safeReadArray<unknown>(STORAGE_KEYS.collections)
+    .map(normalizeCollectionRecord)
+    .filter((c): c is CollectionRecord => c !== null);
+  const moodboardIds = safeReadArray<{ id?: string }>(STORAGE_KEYS.moodboard)
+    .map((x) => x.id)
+    .filter((id): id is string => typeof id === 'string');
+  const categories = readCategoriesLocal();
 
   const imageCards = cards.filter((card) => card.type === 'image').length;
   const videoCards = cards.filter((card) => card.type === 'video').length;

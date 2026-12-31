@@ -4,6 +4,7 @@ import type { MainTabKey } from './navbarLayout';
 export type CardSectionMediaState = Record<MainTabKey, boolean>;
 
 const defaultState: CardSectionMediaState = {
+  board: false,
   gallery: false,
   collections: false,
   moodboard: false

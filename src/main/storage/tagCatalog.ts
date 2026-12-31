@@ -1,3 +1,4 @@
+import { prepareLibraryWriter } from './libraryDbPolicy';
 /**
  * Shared tag/category catalog for the container folder «Библиотека ARC».
  * Lives at `<container>/meta/arc-catalog.db`. Card↔tag links stay in each child library DB.
@@ -101,10 +102,18 @@ export function openTagCatalogDb(containerPath?: string | null): Database.Databa
   mkdirSync(path.join(container, LIBRARY_META_DIR), { recursive: true });
   const dbPath = catalogDbPath(container);
   const db = new Database(dbPath);
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-  db.exec(CATALOG_SCHEMA);
-  ensureCatalogSchema(db);
+  try {
+    db.pragma('trusted_schema = OFF');
+    db.pragma('journal_mode = WAL');
+    db.pragma('foreign_keys = ON');
+    db.transaction(() => {
+      db.exec(CATALOG_SCHEMA);
+      ensureCatalogSchema(db);
+    })();
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   catalogDb = db;
   catalogRoot = container;
   return db;
@@ -427,21 +436,14 @@ export function openChildIndexDb(libraryPath: string): Database.Database | null 
   const root = path.resolve(libraryPath);
   const dbPath = path.join(root, LIBRARY_META_DIR, INDEX_DB_FILENAME);
   const flat = path.join(root, INDEX_DB_FILENAME);
+  let db: Database.Database | undefined;
   try {
-    if (fs.existsSync(dbPath)) {
-      const db = new Database(dbPath);
-      db.pragma('journal_mode = WAL');
-      db.pragma('foreign_keys = ON');
-      return db;
-    }
-    if (fs.existsSync(flat)) {
-      const db = new Database(flat);
-      db.pragma('journal_mode = WAL');
-      db.pragma('foreign_keys = ON');
-      return db;
-    }
+    const file = fs.existsSync(dbPath) ? dbPath : flat;
+    db = new Database(file, { fileMustExist: true });
+    prepareLibraryWriter(db);
+    return db;
   } catch {
+    db?.close();
     return null;
   }
-  return null;
 }

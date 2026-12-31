@@ -47,8 +47,9 @@ describe('autostartDebugLog', () => {
   });
 
   it('appends a line with stage and payload when enabled', () => {
-    logAutostartDecision('startup', { startHiddenInTray: true, argv: ['--flag'] }, true);
+    logAutostartDecision('startup', { startHiddenInTray: true, argv: ['--private'], nested: { token: 'private' } }, true);
     const content = fs.readFileSync(autostartDebugLogPath(), 'utf8');
+    expect(content).not.toContain('private');
     expect(content).toContain('stage=startup');
     expect(content).toContain('"startHiddenInTray":true');
   });

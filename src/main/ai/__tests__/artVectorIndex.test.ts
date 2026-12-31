@@ -16,6 +16,16 @@ function makeDb() {
   return { raw, db };
 }
 describe('art vector checkpoints', () => {
+  it('reports zero progress before the first analysis on a fresh library', () => {
+    const { raw, db } = makeDb();
+    try {
+      raw.exec('DROP TABLE card_art_analysis');
+      expect(countArtVectorProgress(db, 'qwen')).toEqual({ indexed: 0, total: 0 });
+    } finally {
+      raw.close();
+    }
+  });
+
   it('resumes per model and ignores stale or deleted data', () => {
     const { raw, db } = makeDb();
     const add = raw.prepare('INSERT INTO card_art_analysis VALUES (?, 2, ?)');

@@ -71,7 +71,7 @@ export default function ConfirmModal({
                 <span className="btn-ds__value">{secondaryLabel}</span>
               </button>
             ) : null}
-            <button type="button" className={confirmClass} onClick={onConfirm}>
+            <button type="button" data-modal-default={confirmVariant === 'primary' && !(secondaryLabel && onSecondary) ? '' : undefined} className={confirmClass} onClick={onConfirm}>
               <span className="btn-ds__value">{confirmLabel}</span>
             </button>
           </footer>

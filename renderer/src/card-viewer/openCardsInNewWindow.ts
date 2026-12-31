@@ -78,7 +78,7 @@ export async function openCardsInNewWindow(
   startIndex = 0,
   context: CardViewerOpenContext = { kind: 'library' }
 ): Promise<void> {
-  const input: OpenCardsInNewWindowInput = Array.isArray(cardIdsOrInput)
+  const input: OpenCardsInNewWindowInput = !('cardIds' in cardIdsOrInput)
     ? { cardIds: cardIdsOrInput, startIndex, context }
     : cardIdsOrInput;
 

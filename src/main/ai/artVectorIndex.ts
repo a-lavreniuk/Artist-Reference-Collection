@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
 import type Database from 'better-sqlite3';
-import { ART_ANALYSIS_VERSION, parseArtDescription } from './artAnalysis';
+import { ART_ANALYSIS_VERSION, ensureArtAnalysisSchema, parseArtDescription } from './artAnalysis';
 import { cosineSimilarity } from '../storage/cardEmbeddings';
 
 export const ART_VECTOR_VERSION = 1;
@@ -143,6 +143,8 @@ export function specializedLayers(query: string): ArtVectorLayer[] {
 }
 
 export function countArtVectorProgress(db: Database.Database, modelId: string): { indexed: number; total: number } {
+  // The renderer requests status before the first analysis job on a new library.
+  ensureArtAnalysisSchema(db);
   const total = (db.prepare(`SELECT COUNT(*) AS n FROM cards c JOIN card_art_analysis a ON a.card_id = c.id
     WHERE c.type='image' AND c.is_deleted=0 AND a.version=? AND a.description_json IS NOT NULL`).get(ART_ANALYSIS_VERSION) as { n: number }).n;
   const missing = listArtVectorCandidates(db, modelId, Math.max(total, 1)).length;

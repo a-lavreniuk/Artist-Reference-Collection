@@ -1,4 +1,5 @@
-import { useCallback, useEffect, type ReactNode } from 'react';
+import { useCallback, type ReactNode } from 'react';
+import { useModalDismiss } from './useModalDismiss';
 import { useMountOverlayMotion } from './useMountOverlayMotion';
 
 type Props = {
@@ -25,13 +26,7 @@ export default function ArcAnimatedModalHost({
     requestCloseBase();
   }, [closeDisabled, requestCloseBase]);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') requestClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [requestClose]);
+  const dismiss = useModalDismiss(hostRef, requestClose, closeDisabled || closing);
 
   if (!render) return null;
 
@@ -44,9 +39,7 @@ export default function ArcAnimatedModalHost({
       aria-hidden="false"
       data-closing={closing ? 'true' : undefined}
       style={{ willChange: 'opacity, transform' }}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) requestClose();
-      }}
+      {...dismiss}
     >
       {children({ requestClose })}
     </div>

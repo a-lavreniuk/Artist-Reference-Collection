@@ -194,6 +194,7 @@ function applyWindowsLaunchAtLogin(open: boolean, hidden: boolean): void {
 }
 
 export function applyLaunchAtLogin(open: boolean, hidden = false): void {
+  if (app.commandLine?.hasSwitch('arc-temporary-profile')) return;
   if (process.platform === 'linux') return;
 
   if (process.platform === 'win32') {
@@ -202,8 +203,7 @@ export function applyLaunchAtLogin(open: boolean, hidden = false): void {
   }
 
   app.setLoginItemSettings({
-    openAtLogin: open,
-    openAsHidden: open && hidden
+    openAtLogin: open
   });
 }
 
@@ -323,7 +323,5 @@ export function shouldStartHiddenInTrayFromLaunch(
     return wasLaunchedHiddenAtLoginOnWindows(argv, loginItemSettings);
   }
 
-  if (!loginItemSettings.wasOpenedAtLogin) return false;
-  if (process.platform === 'darwin') return loginItemSettings.wasOpenedAsHidden === true;
-  return false;
+  return process.platform === 'darwin' && loginItemSettings.wasOpenedAtLogin;
 }

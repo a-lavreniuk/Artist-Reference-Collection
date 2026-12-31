@@ -11,10 +11,8 @@ export function clipboardImportTempDir(): string {
 export function isClipboardImportTempPath(absPath: string): boolean {
   if (typeof absPath !== 'string' || !absPath.trim()) return false;
   const resolved = path.resolve(absPath.trim());
-  if (!/\.png$/i.test(resolved)) return false;
+  if (!path.isAbsolute(absPath.trim())) return false;
   const root = path.resolve(clipboardImportTempDir());
   const rel = path.relative(root, resolved);
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
-  if (rel.split(/[\\/]/).some((part) => part === '..')) return false;
-  return true;
+  return /^arc-paste-[a-z0-9-]+\.png$/i.test(rel);
 }

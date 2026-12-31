@@ -104,6 +104,7 @@ export async function computeImagePalette(
 ): Promise<PaletteSwatch[]> {
   const sampleSize = mode === 'search' ? PALETTE_SIZE_SEARCH : 72;
   const { data, info } = await sharp(sourceAbs)
+    .timeout({ seconds: 45 })
     .rotate()
     .resize(sampleSize, sampleSize, { fit: 'fill' })
     .ensureAlpha()

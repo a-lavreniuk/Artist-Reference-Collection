@@ -93,12 +93,7 @@ export default function CreateLibraryModal({
                 aria-describedby={duplicateFolderError ? FOLDER_EXISTS_ERROR_ID : undefined}
                 disabled={busy}
                 onChange={(event) => onFolderNameChange(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
-                    event.preventDefault();
-                    onSubmit();
-                  }
-                }}
+                data-modal-submit=""
               />
               <button
                 className="input-inline-icon input-inline-icon-floating input-clear-btn input-inline-icon--close arc-icon-close"
@@ -133,7 +128,7 @@ export default function CreateLibraryModal({
             </button>
             <button
               type="button"
-              className="btn btn-brand btn-ds btn-s"
+              data-modal-default="" className="btn btn-brand btn-ds btn-s"
               onClick={onSubmit}
               disabled={busy || !window.arc}
             >
