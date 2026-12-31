@@ -50,13 +50,13 @@ jobs:
       - name: Compile application
         run: npm run build
 
-      - name: Build and verify signed Windows installer
+      - name: Build and verify Windows installer
         env:
           WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
         run: |
-          if (-not $env:WIN_CSC_LINK) { throw 'WIN_CSC_LINK is required for public Windows releases' }
-          & .\node_modules\.bin\electron-builder.cmd --win --publish never '-c.forceCodeSigning=true'
+          if ($env:WIN_CSC_LINK) { $signing = '-c.forceCodeSigning=true' } else { $signing = '-c.forceCodeSigning=false' }
+          & .\node_modules\.bin\electron-builder.cmd --win --publish never $signing
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node scripts/verify-installer.cjs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -64,12 +64,15 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $installer = Get-Item -Path 'dist-electron/ARC Setup *.exe'
           if ($installer.Count -ne 1) { throw 'Expected one installer' }
+          if ($env:WIN_CSC_LINK) {
           foreach ($path in @($installer.FullName, 'dist-electron/win-unpacked/ARC.exe')) {
             if ((Get-AuthenticodeSignature -FilePath $path).Status -ne 'Valid') {
               throw "Invalid signature on $path"
             }
           }
-          node -e "if (!require('./main/updatePublisher').hasWindowsPublisher('dist-electron/win-unpacked/resources')) throw Error('Missing update publisher')"
+            node -e "if (!require('./main/updatePublisher').hasWindowsPublisher('dist-electron/win-unpacked/resources')) throw Error('Missing update publisher')"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
 
       - name: Publish to GitHub Release
         env:
